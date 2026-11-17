@@ -148,5 +148,47 @@ const T = '2026-07-18'; // 固定「今天」，確保測試可重現
   check('硬舉含 back 與 legs', parts.includes('back') || parts.includes('legs'), JSON.stringify(dl));
 }
 
+// ── 訓練模式：熱身組、休息暫停／遞減組、各模式 PR ──
+{
+  const base = [{ type: 'weight', date: T, bodyPart: 'chest',
+    exercises: [{ name: '槓鈴臥推', sets: [{ weight: 100, reps: 5 }] }] }];
+  const r0 = Engine.computePartScores({ workouts: base, bodyWeightKg: 80, today: T, restPeriods: [], exMap, exIndex });
+  // 熱身組再重也不算分
+  const warm = [{ type: 'weight', date: T, bodyPart: 'chest',
+    exercises: [{ name: '槓鈴臥推', sets: [{ weight: 140, reps: 5, warm: true }, { weight: 100, reps: 5 }] }] }];
+  const r1 = Engine.computePartScores({ workouts: warm, bodyWeightKg: 80, today: T, restPeriods: [], exMap, exIndex });
+  check('熱身組不影響部位分數', r1.chest.score === r0.chest.score, `${r1.chest.score} vs ${r0.chest.score}`);
+  // 休息暫停：只看第一段（100×5），後段 100×20 不灌分
+  const rp = [{ type: 'weight', date: T, bodyPart: 'chest',
+    exercises: [{ name: '槓鈴臥推', mode: 'rp', sets: [{ weight: 100, reps: 5 }, { weight: 100, reps: 20 }] }] }];
+  const r2 = Engine.computePartScores({ workouts: rp, bodyWeightKg: 80, today: T, restPeriods: [], exMap, exIndex });
+  check('休息暫停分數只看第一段', r2.chest.score === r0.chest.score, `${r2.chest.score} vs ${r0.chest.score}`);
+  // 超級組照一般組算分
+  const sup = [{ type: 'weight', date: T, bodyPart: 'chest',
+    exercises: [{ name: '槓鈴臥推', mode: 'super', gid: 'g1', sets: [{ weight: 100, reps: 5 }] }] }];
+  const r3 = Engine.computePartScores({ workouts: sup, bodyWeightKg: 80, today: T, restPeriods: [], exMap, exIndex });
+  check('超級組照常算分', r3.chest.score === r0.chest.score, `${r3.chest.score}`);
+
+  check('訓練量不含熱身', Engine.exVolume({ sets: [{ weight: 40, reps: 10, warm: true }, { weight: 100, reps: 5 }] }) === 500);
+  check('遞減組訓練量含每一段', Engine.exVolume({ mode: 'drop', sets: [{ weight: 60, reps: 10 }, { weight: 40, reps: 10 }] }) === 1000);
+
+  const hist = [
+    { type: 'weight', date: '2026-07-01', exercises: [{ name: '臥推', sets: [{ weight: 140, reps: 3, warm: true }, { weight: 100, reps: 6 }] }] },
+    { type: 'weight', date: '2026-07-02', exercises: [{ name: '臥推', mode: 'super', sets: [{ weight: 80, reps: 10 }] }] },
+    { type: 'weight', date: '2026-07-03', exercises: [{ name: '臥推', mode: 'rp', sets: [{ weight: 100, reps: 8 }, { weight: 100, reps: 3 }, { weight: 100, reps: 1 }] }] },
+    { type: 'weight', date: '2026-07-04', exercises: [{ name: '臥推', mode: 'rp', sets: [{ weight: 100, reps: 7 }, { weight: 100, reps: 3 }] }] },
+    { type: 'weight', date: '2026-07-05', exercises: [{ name: '臥推', mode: 'drop', sets: [{ weight: 60, reps: 12 }, { weight: 120, reps: 1 }] }] },
+  ];
+  const pn = Engine.computePR(hist, '臥推', 'normal');
+  check('一般 PR 不含熱身、不含其他模式', pn.weight === 100 && pn.reps === 6 && pn.date === '2026-07-01', JSON.stringify(pn));
+  const ps = Engine.computePR(hist, '臥推', 'super');
+  check('超級組 PR 分開算', ps.weight === 80 && ps.reps === 10, JSON.stringify(ps));
+  const pr = Engine.computePR(hist, '臥推', 'rp');
+  check('休息暫停 PR 比總次數', pr.reps === 12 && pr.segs.join('+') === '8+3+1', JSON.stringify(pr));
+  const pd = Engine.computePR(hist, '臥推', 'drop');
+  check('遞減組 PR 只看第一段', pd.weight === 60 && pd.reps === 12, JSON.stringify(pd));
+  check('沒有該模式紀錄回傳 null', Engine.computePR(hist, '臥推', 'giant') === null);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

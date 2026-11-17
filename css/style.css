@@ -966,3 +966,81 @@ body *, body *::before, body *::after {
 .fx-pr, .fx-lvl { color: var(--hp); }
 .fx-result .more { position: absolute; right: 14px; bottom: 6px; animation: rpg-blink 1s steps(1) infinite; }
 @media (prefers-reduced-motion: reduce) { .fx-result .more { animation: none; } }
+
+/* ══ 訓練模式（熱身／超級組／巨人組／休息暫停／遞減組）══════════════════════
+   黑白標籤：特殊組＝白底黑字標題牌壓在視窗上框線；不另加顏色（顏色已代表部位與能力值） */
+.ex-tools { display: flex; gap: 6px; align-items: flex-start; padding-top: 2px; }
+/* 熱身組：組號可點，熱身用淡色虛線 */
+.set-num-btn { background: none; border: 1px solid transparent; height: 36px; font-family: inherit; cursor: pointer; }
+.set-row.is-warm .set-num-btn { border: 1px dashed var(--steel); color: var(--muted); }
+.set-row.is-warm .set-input { border-color: var(--steel); color: var(--muted); }
+.mode-note { font-size: 11px; color: var(--muted); text-align: center; margin: 2px 0 6px; }
+/* 特殊組的框 */
+.exercise-item.mode-box { position: relative; margin-top: 22px; padding-top: 24px; }
+.mode-plate { position: absolute; top: -14px; left: 12px; display: flex; font-size: 13px; line-height: 1; }
+.mode-plate b { background: var(--on-win); color: var(--win); padding: 5px 8px; border: 2px solid var(--on-win); }
+.mode-plate span { background: var(--win); color: var(--on-win); padding: 5px 8px; border: 2px solid var(--on-win); border-left: none; }
+.mode-mbr { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 0; border-bottom: 1px dashed var(--border); }
+.mode-mbr-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mode-mbr-name { font-size: 16px; }
+.mode-letter { width: 22px; height: 22px; border: 2px solid var(--on-win); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; margin: 0 auto; }
+.mode-part { font-size: 11px; color: var(--muted); border: 1px solid var(--steel); padding: 1px 5px; margin-left: 6px; vertical-align: middle; }
+.mode-cols { margin-top: 10px; }
+.mode-done { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 40px; border-bottom: 1px dashed var(--border); }
+.mode-done-n { color: var(--muted); flex-shrink: 0; }
+.mode-done-v { flex: 1; min-width: 0; }
+.mode-done button, .mode-round-hd button { background: none; border: 1px solid var(--steel); color: var(--muted); font-family: inherit; font-size: 11px; padding: 6px 8px; cursor: pointer; }
+.mode-round { border-top: 2px solid var(--on-win); margin-top: 8px; padding-top: 8px; }
+.mode-round-hd { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.mode-rest { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 4px 0 10px; border-bottom: 2px solid var(--on-win); margin-bottom: 8px; }
+.mode-rest > span { color: var(--muted); }
+.mode-rest-adj { display: flex; align-items: center; gap: 8px; }
+.mode-rest-adj button { font-family: inherit; font-size: 16px; background: var(--win); color: var(--on-win); border: 2px solid var(--on-win); width: 44px; height: 36px; cursor: pointer; }
+.mode-gap { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); margin: -2px 42px 4px 38px; }
+.mode-gap::before, .mode-gap::after { content: ''; flex: 1; border-top: 1px dashed var(--steel); }
+.mode-total { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 8px 2px 2px; border-top: 1px dashed var(--border); margin-top: 6px; }
+.mode-total span:first-child { color: var(--muted); }
+/* 加入特殊組 */
+.mode-add-title { font-size: 13px; color: var(--muted); margin: 4px 0 8px; }
+.mode-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.mode-add button { font-family: inherit; font-size: 16px; background: var(--win); color: var(--on-win); border: 2px solid var(--on-win); padding: 10px 4px; min-height: 52px; display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; }
+.mode-add small { font-size: 11px; color: var(--muted); }
+/* 選動作：特殊組的部位切換與已選 */
+.pick-chosen { font-size: 13px; padding: 0 16px 6px; }
+/* 某天紀錄：一個動作一行 */
+.day-ln, .day-grp { display: grid; width: 100%; background: none; border: 0; border-top: 1px dashed var(--border); color: var(--on-win); font-family: inherit; text-align: left; padding: 0; cursor: pointer; }
+.day-ln { grid-template-columns: 40px minmax(0, 1fr) auto 16px; gap: 8px; align-items: center; min-height: 44px; }
+.day-grp { grid-template-columns: 40px minmax(0, 1fr); gap: 8px; padding: 6px 0; }
+.day-tag { font-size: 11px; text-align: center; }
+.day-tag.is-on { background: var(--on-win); color: var(--win); padding: 2px 0; }
+.day-nm { font-size: 13px; line-height: 1.4; min-width: 0; }
+.day-sub { display: block; font-size: 11px; color: var(--muted); }
+.day-v { font-size: 13px; text-align: right; white-space: nowrap; }
+.day-ch { font-size: 13px; color: var(--muted); }
+.day-gtag { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.day-gtag b { font-size: 11px; background: var(--on-win); color: var(--win); padding: 2px 4px; }
+.day-gtag i { font-style: normal; font-size: 11px; color: var(--muted); }
+.day-gl { border-left: 2px solid var(--on-win); padding-left: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.day-gr { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.day-letter { font-size: 11px; border: 1px solid var(--on-win); width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
+.day-open { border: 2px solid var(--on-win); margin: 4px 0 8px; padding: 10px; }
+.day-warm { color: var(--muted); }
+.day-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.day-tbl th { font-size: 11px; color: var(--muted); text-align: left; padding: 2px 4px; }
+.day-tbl td { padding: 4px; border-top: 1px dashed var(--border); }
+.day-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.workout-modes { margin-left: 8px; font-size: 11px; color: var(--muted); }
+/* 動作進度：各模式 PR */
+.stats-pr-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 36px; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.stats-pr-row b { font-size: 11px; text-align: center; padding: 2px 0; border: 1px solid var(--on-win); }
+.stats-pr-row b.is-plain { border-color: var(--steel); color: var(--muted); }
+.stats-pr-row i { font-style: normal; font-size: 11px; color: var(--muted); }
+.stats-pr-none { color: var(--muted); font-size: 13px; }
+.stats-mode-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.stats-hist-tag { font-size: 11px; padding: 1px 4px; background: var(--on-win); color: var(--win); flex-shrink: 0; margin: 0 8px; }
+.stats-hist-tag.is-plain { background: none; color: var(--muted); }
+.stats-hist-val { flex: 1; text-align: right; }
+/* 特殊組選動作的部位列：7 個部位放不下就橫向捲動，不壓扁文字 */
+.pick-part-bar { overflow-x: auto; scrollbar-width: none; }
+.pick-part-bar::-webkit-scrollbar { display: none; }
+.pick-part-bar .picker-eq-pill { flex: 0 0 auto; padding: 4px 10px; }

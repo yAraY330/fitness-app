@@ -304,9 +304,10 @@ const DB = {
   },
   forDate(date) { return this._load().workouts.filter(w => w.date === date); },
   all()         { return this._load().workouts.sort((a,b) => b.date.localeCompare(a.date)); },
-  lastForPart(part) {
+  // ownOnly：略過只含別部位超級組分送過來（from）的紀錄，給「帶入上次紀錄」用
+  lastForPart(part, ownOnly) {
     return this._load().workouts
-      .filter(w => w.type==='weight' && w.bodyPart===part)
+      .filter(w => w.type==='weight' && w.bodyPart===part && (!ownOnly || (w.exercises || []).some(ex => !ex.from)))
       .sort((a,b) => b.date.localeCompare(a.date))[0] || null;
   },
   customEx(part) { return this._load().custom[part] || []; },
@@ -380,37 +381,22 @@ const DB = {
     return this._load().workouts
       .filter(w => w.type === 'weight' && (w.exercises || []).some(e => e.name === name))
       .sort((a, b) => a.date.localeCompare(b.date))
-      .map(w => {
-        const ex = (w.exercises||[]).find(e => e.name === name);
-        if (!ex) return null;
-        const sets = ex.sets || [];
+      // 同一天同一動作可能有多種模式（一般組＋超級組）：每個模式各一筆，熱身組不算
+      .flatMap(w => (w.exercises || []).filter(e => e.name === name).map(ex => {
+        const sets = Engine.workSets(ex);
+        if (!sets.length) return null;
         const maxW = Math.max(0, ...sets.map(s => parseFloat(s.weight) || 0));
-        const vol  = sets.reduce((t, s) => t + (parseFloat(s.weight)||0) * (parseInt(s.reps)||0), 0);
         const maxR = Math.max(0, ...sets.map(s => parseInt(s.reps) || 0));
-        return { date: w.date, maxWeight: maxW, totalVol: vol, maxReps: maxR };
-      }).filter(Boolean);
+        return { date: w.date, mode: Engine.exMode(ex), maxWeight: maxW, totalVol: Engine.exVolume(ex), maxReps: maxR, text: setsSummary(ex) };
+      })).filter(Boolean);
   },
 };
 
-// 個人紀錄（純函數由全部紀錄重算）：取歷來最高重量，再取「該最高重量下單組最多次數」
-// 回傳 {weight, reps, date}；weight 一律 kg（顯示端再換算），date 為達成該 PR 的日期
-function computePR(name) {
-  const workouts = DB._load().workouts.filter(w => w.type === 'weight');
-  let maxWeight = 0;
-  workouts.forEach(w => (w.exercises || []).forEach(ex => {
-    if (ex.name !== name) return;
-    (ex.sets || []).forEach(s => { const wt = parseFloat(s.weight) || 0; if (wt > maxWeight) maxWeight = wt; });
-  }));
-  if (maxWeight <= 0) return null;
-  let reps = 0, date = null;
-  workouts.forEach(w => (w.exercises || []).forEach(ex => {
-    if (ex.name !== name) return;
-    (ex.sets || []).forEach(s => {
-      const wt = parseFloat(s.weight) || 0, rp = parseInt(s.reps) || 0;
-      if (wt === maxWeight && rp > reps) { reps = rp; date = w.date; }
-    });
-  }));
-  return { weight: maxWeight, reps, date };
+// 個人紀錄（純函數由全部紀錄重算，各模式分開；規則見 Engine.computePR）
+// 回傳 {weight, reps, date, segs?}；weight 一律 kg（顯示端再換算），date 為達成該 PR 的日期
+function computePR(name, mode = 'normal') {
+  const pr = Engine.computePR(DB._load().workouts, name, mode);
+  return pr && pr.weight > 0 ? pr : null;
 }
 
 // 是否刷新 PR（突破最高重量，或在最高重量下刷新次數）
@@ -418,6 +404,123 @@ function isNewPR(after, before) {
   if (!after || after.weight <= 0) return false;
   if (!before) return true;
   return after.weight > before.weight || (after.weight === before.weight && after.reps > before.reps);
+}
+
+// ── 訓練模式（熱身／超級組／巨人組／休息暫停／遞減組）────────────────────────
+// 資料格式見 js/engine.js「訓練模式」。跨部位：草稿裡別部位的動作帶 part；
+// 存檔時寫進該部位當天的紀錄並標 from＝發起的部位（例：胸部畫面的超級組，划船存進背部、from: 'chest'）。
+const MODE_LABEL = { normal: '一般', super: '超級組', giant: '巨人組', rp: '休息暫停', drop: '遞減組' };
+const MODE_SHORT = { normal: '一般', super: '超級', giant: '巨人', rp: '休停', drop: '遞減' };
+const MODE_SIZE  = { super: 2, giant: 3, rp: 1, drop: 1 };
+const isGroupMode = m => m === 'super' || m === 'giant';
+// 一行摘要（檢視用，不含熱身）：一般「90 kg 8・7・6」、休息暫停「32 kg 8+3+2」、遞減「60→45→30 kg・26 下」
+function setsSummary(ex) {
+  const u = ex.unit || 'kg', ul = unitLabelFor(u), m = Engine.exMode(ex);
+  const ws = Engine.workSets(ex).map(s => ({ w: parseFloat(s.weight) || 0, r: parseInt(s.reps) || 0 }));
+  if (!ws.length) return '只有熱身';
+  const wt = w => w > 0 ? kgToDisplayUnit(w, u) : '自重';
+  if (m === 'rp') return `${wt(ws[0].w)}${ws[0].w > 0 ? ' ' + ul : ''}　${ws.map(s => s.r).join('+')}`;
+  if (m === 'drop') return `${ws.map(s => s.w > 0 ? kgToDisplayUnit(s.w, u) : '自重').join('→')} ${ul}・${ws.reduce((t, s) => t + s.r, 0)} 下`;
+  const same = ws.every(s => s.w === ws[0].w);
+  return same ? `${wt(ws[0].w)}${ws[0].w > 0 ? ' ' + ul : ''}　${ws.map(s => s.r).join('・')}`
+              : `${ws.map(s => `${wt(s.w)}×${s.r}`).join('・')} ${ul}`;
+}
+// 一筆訓練的訓練量（kg）：不含熱身組
+function workoutVolume(w) { return (w.exercises || []).reduce((t, ex) => t + Engine.exVolume(ex), 0); }
+
+// 複製一個動作（保留模式欄位；sets 保留原值，草稿中可能是字串）
+function cloneEx(ex) {
+  const c = { name: ex.name, unit: ex.unit || 'kg',
+    sets: (ex.sets || []).map(s => s.warm ? { weight: s.weight, reps: s.reps, warm: true } : { weight: s.weight, reps: s.reps }) };
+  ['mode', 'gid', 'part', 'from', 'rest'].forEach(k => { if (ex[k] != null) c[k] = ex[k]; });
+  return c;
+}
+// 存檔前整理：數字化、去掉空組；超級組／巨人組以「輪」為單位，整輪都空才刪，保持各動作的輪對齊
+function cleanExercises(list) {
+  // 有填次數才算數：新增一輪／下一段會先帶入重量，沒做的那輪不能存成「×0」
+  const filled = s => s.reps !== '' && s.reps != null && parseInt(s.reps) > 0;
+  const num = s => s.warm ? { weight: parseFloat(s.weight) || 0, reps: parseInt(s.reps) || 0, warm: true }
+                          : { weight: parseFloat(s.weight) || 0, reps: parseInt(s.reps) || 0 };
+  const out = [];
+  const doneGid = new Set();
+  (list || []).forEach(ex => {
+    if (isGroupMode(ex.mode) && ex.gid) {
+      if (doneGid.has(ex.gid)) return;
+      doneGid.add(ex.gid);
+      const mem = list.filter(e => e.gid === ex.gid);
+      const n = Math.max(...mem.map(m => m.sets.length));
+      const keep = [...Array(n).keys()].filter(r => mem.some(m => m.sets[r] && filled(m.sets[r])));
+      if (!keep.length) return;
+      mem.forEach(m => { const c = cloneEx(m); c.sets = keep.map(r => num(m.sets[r] || { weight: '', reps: '' })); out.push(c); });
+      return;
+    }
+    const c = cloneEx(ex);
+    c.sets = c.sets.filter(filled).map(num);
+    if (c.sets.length) out.push(c);
+  });
+  return out;
+}
+// 讀出某部位紀錄給編輯／帶入：自己的動作 ＋ 同一天別部位裡 from＝這個部位的動作（放回原超級組旁邊）
+// newGid：從過去紀錄帶入時換新的組別 id
+function loadPartExercises(w, part, newGid) {
+  if (!w) return [];
+  const own = (w.exercises || []).filter(ex => !ex.from).map(cloneEx);
+  const foreign = [];
+  DB.forDate(w.date).forEach(o => {
+    if (o.id === w.id || o.type !== 'weight') return;
+    (o.exercises || []).forEach(ex => {
+      if (ex.from !== part) return;
+      const c = cloneEx(ex); delete c.from; c.part = o.bodyPart; foreign.push(c);
+    });
+  });
+  const list = [];
+  own.forEach(ex => list.push(ex));
+  foreign.forEach(f => {
+    let at = -1; list.forEach((e, i) => { if (e.gid && e.gid === f.gid) at = i; });
+    if (at >= 0) list.splice(at + 1, 0, f); else list.push(f);
+  });
+  if (newGid) {
+    const map = {};
+    list.forEach(ex => { if (ex.gid) ex.gid = map[ex.gid] || (map[ex.gid] = genId()); });
+  }
+  return list;
+}
+// 寫入發起部位 home 的紀錄，並把別部位的動作分送到各自部位當天的紀錄
+// meta：{timestamp, startTime, endTime?, duration}；editId：編輯既有紀錄時的 id
+function writePartWorkouts(date, home, exercises, meta, editId) {
+  const all = DB.forDate(date).filter(w => w.type === 'weight');
+  const strip = ex => { const c = cloneEx(ex); delete c.part; delete c.from; return c; };
+  const homeW = editId ? all.find(w => w.id === editId) : all.find(w => w.bodyPart === home);
+  const own = exercises.filter(ex => !ex.part || ex.part === home).map(strip);
+  const kept = homeW ? (homeW.exercises || []).filter(ex => ex.from && ex.from !== home) : [];
+  const homeEx = [...own, ...kept];
+  if (homeW) {
+    if (homeEx.length) DB.updateWorkout(homeW.id, { ...meta, bodyPart: home, exercises: homeEx, startTime: homeW.startTime || meta.startTime });
+    else DB.deleteWorkout(homeW.id);
+  } else if (homeEx.length) {
+    DB.addWorkout({ id: genId(), date, type: 'weight', bodyPart: home, exercises: homeEx, ...meta });
+  }
+  const parts = new Set(exercises.filter(ex => ex.part && ex.part !== home).map(ex => ex.part));
+  all.forEach(w => { if (w !== homeW && (w.exercises || []).some(ex => ex.from === home)) parts.add(w.bodyPart); });
+  parts.forEach(p => {
+    const pw = all.find(w => w.bodyPart === p && w !== homeW);
+    const list = [...(pw ? (pw.exercises || []).filter(ex => ex.from !== home) : []),
+      ...exercises.filter(ex => ex.part === p).map(ex => ({ ...strip(ex), from: home }))];
+    if (pw) { if (list.length) DB.updateWorkout(pw.id, { exercises: list }); else DB.deleteWorkout(pw.id); }
+    else if (list.length) DB.addWorkout({ id: genId(), date, type: 'weight', bodyPart: p, exercises: list, ...meta });
+  });
+}
+// 存檔前後比對 PR：回傳刷新紀錄的「動作（模式）」名稱
+function prSnapshot(exercises) {
+  const snap = {};
+  exercises.forEach(ex => { const m = Engine.exMode(ex), k = ex.name + '|' + m; if (!(k in snap)) snap[k] = computePR(ex.name, m); });
+  return snap;
+}
+function newPRNames(before) {
+  return Object.keys(before).filter(k => {
+    const [name, m] = k.split('|');
+    return isNewPR(computePR(name, m), before[k]);
+  }).map(k => { const [name, m] = k.split('|'); return m === 'normal' ? name : `${name}（${MODE_LABEL[m]}）`; });
 }
 
 // ── 訓練 Session（進行中訓練持久化；支援多部位、重開還原、鎖導覽）──────────────
@@ -438,10 +541,7 @@ const Session = {
   },
   savePartDraft(part, exercises) {
     const s = this._load(); if (!s || !part) return;
-    const entry = { part, exercises: (exercises || []).map(ex => ({
-      name: ex.name, unit: ex.unit || 'kg',
-      sets: (ex.sets || []).map(st => ({ weight: st.weight, reps: st.reps })),
-    })) };
+    const entry = { part, exercises: (exercises || []).map(cloneEx) };
     const i = s.parts.findIndex(p => p.part === part);
     if (i >= 0) s.parts[i] = entry; else s.parts.push(entry);
     this._save(s);
@@ -710,8 +810,7 @@ function engineState() {
 function weeklyVolPerKg(bodyWeightKg) {
   const since = toLocalStr(new Date(Date.now() - 28 * 86400000));
   const vol = DB._load().workouts.filter(w => w.type === 'weight' && w.date >= since).reduce((s, w) =>
-    s + (w.exercises || []).reduce((s1, ex) => (ex.sets || []).reduce((s2, set) =>
-      s2 + (parseFloat(set.weight) || 0) * (parseInt(set.reps) || 0), s1), 0), 0);
+    s + workoutVolume(w), 0);
   return vol / 4 / Math.max(30, bodyWeightKg || 60);
 }
 
@@ -889,8 +988,9 @@ function workoutRow(w) {
   let info = '';
   if (w.type==='weight') {
     const exs = w.exercises || [];
-    const vol = exs.reduce((s,ex)=>s+(ex.sets||[]).reduce((s2,set)=>s2+(parseFloat(set.weight)||0)*(parseInt(set.reps)||0),0),0);
-    info = `${getPartLabel(w.bodyPart)}・${exs.length} 動作${vol>0?`・${Math.round(vol).toLocaleString()} kg`:''}`;
+    const vol = workoutVolume(w);
+    const modes = [...new Set(exs.map(ex => Engine.exMode(ex)).filter(m => m !== 'normal'))].map(m => MODE_SHORT[m]).join('・');
+    info = `${getPartLabel(w.bodyPart)}・${exs.length} 動作${vol>0?`・${Math.round(vol).toLocaleString()} kg`:''}${modes ? `<span class="workout-modes">${modes}</span>` : ''}`;
   } else if (w.type==='swim') {
     info = [w.distance&&`${w.distance} ${w.distanceUnit}`,w.laps&&`${w.laps} 趟`,w.duration&&`${w.duration} 分`].filter(Boolean).join('・');
   } else {
@@ -990,16 +1090,18 @@ function progress(_, {title}) {
   const [wkStart, wkEnd] = [weekDates[0], weekDates[6]];
   const weekVol = {};
   allWorkouts.filter(w => w.type==='weight' && w.date>=wkStart && w.date<=wkEnd).forEach(w => {
-    const vol = (w.exercises||[]).reduce((s,ex)=>(ex.sets||[]).reduce((s2,set)=>s2+(parseFloat(set.weight)||0)*(parseInt(set.reps)||0),s),0);
+    const vol = workoutVolume(w);
     weekVol[w.bodyPart] = (weekVol[w.bodyPart]||0) + vol;
   });
 
   // ── 最近 PR（grid，最多 6 筆；由全部紀錄純函數重算）──
-  const prNames = [...new Set(allWorkouts
+  // 各模式的 PR 分開算（臥推一般組、臥推超級組各一張卡）
+  const prKeys = [...new Set(allWorkouts
     .filter(w => w.type === 'weight')
-    .flatMap(w => (w.exercises || []).map(e => e.name)))];
-  const recentPRs = prNames
-    .map(name => { const pr = computePR(name); return pr ? { name, weight: pr.weight, reps: pr.reps, date: pr.date } : null; })
+    .flatMap(w => (w.exercises || []).map(e => e.name + '|' + Engine.exMode(e))))];
+  const recentPRs = prKeys
+    .map(k => { const [name, mode] = k.split('|'); const pr = computePR(name, mode);
+      return pr ? { name, mode, weight: pr.weight, reps: mode === 'rp' ? pr.segs.join('+') : pr.reps, date: pr.date } : null; })
     .filter(Boolean)
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
     .slice(0, 6);
@@ -1059,7 +1161,7 @@ function progress(_, {title}) {
         <div class="stats-pr-card" data-name="${escHtml(pr.name)}" onclick="showExerciseStats(this.dataset.name)" style="cursor:pointer">
           <div class="stats-pr-val">${kgToDisplay(pr.weight)}</div>
           <div class="stats-pr-unit">${unitLabel()} × ${pr.reps}</div>
-          <div class="stats-pr-label">${escHtml(pr.name)}</div>
+          <div class="stats-pr-label">${escHtml(pr.name)}${pr.mode !== 'normal' ? `（${MODE_SHORT[pr.mode]}）` : ''}</div>
           <div class="stats-pr-date">${formatDateShort(pr.date)}</div>
         </div>`).join('')}</div>`
     : '<p class="prog-empty">尚無個人紀錄，完成訓練後自動追蹤</p>';
@@ -1129,7 +1231,7 @@ function dayDetail({date}, {title, right}) {
     let body = '';
     if (w.type==='weight') {
       const exs = w.exercises || [];
-      const vol = exs.reduce((s,ex)=>s+(ex.sets||[]).reduce((s2,set)=>s2+(parseFloat(set.weight)||0)*(parseInt(set.reps)||0),0),0);
+      const vol = workoutVolume(w);
       const timeChip = w.startTime && w.endTime ? `${w.startTime} ～ ${w.endTime}` : (w.startTime ? `${w.startTime} 開始` : null);
       const chips = [
         timeChip,
@@ -1141,15 +1243,7 @@ function dayDetail({date}, {title, right}) {
           <span class="detail-chip detail-chip-part">${getPartLabel(w.bodyPart)}</span>
           ${chips}
         </div>
-        ${exs.map(ex=>`
-          <div class="exercise-block">
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
-              <div class="exercise-block-name">${escHtml(ex.name)}</div>
-              <button class="demo-tiny-btn" data-name="${escHtml(ex.name)}" onclick="showDemo(this.dataset.name)">示範</button>
-              <button class="demo-tiny-btn" data-name="${escHtml(ex.name)}" onclick="showExerciseStats(this.dataset.name)">${ic('chart-line', 'ic-sm')} 進度</button>
-            </div>
-            <div class="sets-text">${(ex.sets||[]).map((s,i)=>`第 ${i+1} 組：${kgToDisplayUnit(s.weight,ex.unit||'kg')} ${unitLabelFor(ex.unit||'kg')} × ${s.reps||0} 下`).join('<br>')}</div>
-          </div>`).join('')}`;
+        ${_dayExListHtml(w, ws, date)}`;
     } else if (w.type==='swim') {
       const tChip = w.startTime && w.endTime ? `${w.startTime} ～ ${w.endTime}` : w.startTime || null;
       body = [tChip&&`時段：<span>${tChip}</span>`,w.distance&&`距離：<span>${w.distance} ${w.distanceUnit}</span>`,w.laps&&`趟數：<span>${w.laps} 趟</span>`,w.duration&&`時間：<span>${w.duration} 分鐘</span>`]
@@ -1174,6 +1268,56 @@ function dayDetail({date}, {title, right}) {
     `<button class="btn btn-outline" onclick="App.goTo('selectType',{date:'${date}'})">＋ 新增訓練</button>`;
 }
 
+// ── 某天紀錄：一個動作一行，點開才看細節（一次只展開一個）──
+let _dayOpen = null;
+function _toggleDayItem(key, date) {
+  _dayOpen = _dayOpen === key ? null : key;
+  dayDetail({date}, {title: document.getElementById('header-title'), right: document.getElementById('header-right')});
+}
+function _setLine(s, u) {
+  const w = parseFloat(s.weight) || 0;
+  return `${w > 0 ? `${kgToDisplayUnit(w, u)} ${unitLabelFor(u)}` : '自重'} × ${parseInt(s.reps) || 0} 下`;
+}
+function _dayToolsHtml(names) {
+  return `<div class="day-acts">${names.map((n, k) => `
+    <button class="demo-tiny-btn" data-name="${escHtml(n)}" onclick="showDemo(this.dataset.name)">${names.length > 1 ? 'ABC'[k] + ' ' : ''}示範</button>
+    <button class="demo-tiny-btn" data-name="${escHtml(n)}" onclick="showExerciseStats(this.dataset.name)">${ic('chart-line', 'ic-sm')} ${names.length > 1 ? 'ABC'[k] + ' ' : ''}進度</button>`).join('')}</div>`;
+}
+function _dayExListHtml(w, ws, date) {
+  const exs = w.exercises || [], done = new Set();
+  return exs.map((ex, i) => {
+    const m = Engine.exMode(ex), key = `${w.id}:${i}`, open = _dayOpen === key, u = ex.unit || 'kg';
+    const btn = inner => `<button class="day-ln${open ? ' is-open' : ''}" onclick="_toggleDayItem('${key}','${date}')" aria-expanded="${open}">${inner}<span class="day-ch" aria-hidden="true">${open ? '︿' : '›'}</span></button>`;
+    if (isGroupMode(m) && ex.gid) {
+      if (done.has(ex.gid)) return '';
+      done.add(ex.gid);
+      // 同一組的動作可能分在別部位的紀錄裡（跨部位超級組）
+      const mem = [];
+      ws.filter(o => o.type === 'weight').forEach(o => (o.exercises || []).forEach(e => { if (e.gid === ex.gid) mem.push({ e, part: o.bodyPart }); }));
+      const n = Math.max(...mem.map(o => Engine.workSets(o.e).length));
+      const lines = mem.map((o, k) => `<span class="day-gr"><span class="day-letter">${'ABC'[k]}</span>
+        <span class="day-nm">${escHtml(o.e.name)}${o.part !== w.bodyPart ? `<span class="day-sub">記在${getPartLabel(o.part)}</span>` : ''}</span>
+        <span class="day-v">${setsSummary(o.e)}</span></span>`).join('');
+      const head = `<span class="day-gtag"><b>${MODE_SHORT[m]}</b><i>${n} 輪</i></span><span class="day-gl">${lines}</span>`;
+      const detail = open ? `<div class="day-open">
+        <table class="day-tbl"><thead><tr><th></th>${mem.map((o, k) => `<th>${'ABC'[k]}</th>`).join('')}</tr></thead><tbody>
+        ${[...Array(n).keys()].map(r => `<tr><td>第 ${r + 1} 輪</td>${mem.map(o => { const s = Engine.workSets(o.e)[r]; return `<td>${s ? _setLine(s, o.e.unit || 'kg') : '—'}</td>`; }).join('')}</tr>`).join('')}
+        </tbody></table>${_dayToolsHtml(mem.map(o => o.e.name))}</div>` : '';
+      return `<button class="day-grp${open ? ' is-open' : ''}" onclick="_toggleDayItem('${key}','${date}')" aria-expanded="${open}">${head}</button>${detail}`;
+    }
+    const warm = (ex.sets || []).filter(s => s.warm);
+    const tag = m === 'normal' ? '<span class="day-tag"></span>' : `<span class="day-tag is-on">${MODE_SHORT[m]}</span>`;
+    const sub = m === 'normal' && warm.length ? `<span class="day-sub">＋熱身 ${warm.length} 組</span>` : '';
+    const row = btn(`${tag}<span class="day-nm">${escHtml(ex.name)}${sub}</span><span class="day-v">${setsSummary(ex)}</span>`);
+    if (!open) return row;
+    let n = 0;
+    const lines = Engine.isSegMode(m)
+      ? Engine.workSets(ex).map((s, k) => `第 ${k + 1} 段：${_setLine(s, u)}`).join('<br>') + (m === 'rp' ? `<br><span class="day-sub">段間休 ${ex.rest || 15} 秒</span>` : '')
+      : (ex.sets || []).map(s => s.warm ? `<span class="day-warm">熱身：${_setLine(s, u)}</span>` : `第 ${++n} 組：${_setLine(s, u)}`).join('<br>');
+    return row + `<div class="day-open"><div class="sets-text">${lines}</div>${_dayToolsHtml([ex.name])}</div>`;
+  }).join('');
+}
+
 function deleteW(id, date) {
   if (!confirm('確定刪除這筆紀錄？')) return;
   DB.deleteWorkout(id); showToast('已刪除');
@@ -1181,14 +1325,16 @@ function deleteW(id, date) {
 }
 
 function editWorkout(id, date) {
-  const w = DB.forDate(date).find(ww => ww.id === id);
+  let w = DB.forDate(date).find(ww => ww.id === id);
   if (!w) return;
+  // 這筆只有別部位超級組分送過來的動作（例：胸部超級組裡的划船存在背部）→ 改到發起的部位編輯
+  if (w.type === 'weight' && (w.exercises || []).length && w.exercises.every(ex => ex.from)) {
+    const home = DB.forDate(date).find(o => o.type === 'weight' && o.bodyPart === w.exercises[0].from);
+    if (home) { showToast(`這是${getPartLabel(home.bodyPart)}的超級組，到${getPartLabel(home.bodyPart)}紀錄編輯`); w = home; id = home.id; }
+  }
   window._editId = id;
   if (w.type === 'weight') {
-    window.currentExercises = w.exercises.map(ex => ({
-      name: ex.name, unit: ex.unit || 'kg',
-      sets: ex.sets.map(s => ({ weight: s.weight, reps: s.reps }))
-    }));
+    window.currentExercises = loadPartExercises(w, w.bodyPart);
     window._prefilled = false;
     window._workoutStartTime = null;
     window._workoutStartStr  = w.startTime || currentTimeStr();
@@ -1283,13 +1429,11 @@ function pickPart(part, date) {
   const draft = Session.isActive() ? Session.getPartDraft(part) : null;
   if (draft) {
     // 訓練模式：已有草稿 → 帶回未存完的內容
-    window.currentExercises = draft.exercises.map(ex => ({name:ex.name, unit:ex.unit||'kg', sets:ex.sets.map(s=>({weight:s.weight,reps:s.reps}))}));
+    window.currentExercises = draft.exercises.map(cloneEx);
     window._prefilled = false;
   } else {
-    const last = DB.lastForPart(part);
-    window.currentExercises = last
-      ? last.exercises.map(ex => ({name:ex.name, unit:ex.unit||'kg', sets:ex.sets.map(s=>({weight:s.weight,reps:s.reps}))}))
-      : [];
+    const last = DB.lastForPart(part, true);
+    window.currentExercises = loadPartExercises(last, part, last && last.date !== date);
     window._prefilled = !!last;
     if (Session.isActive()) Session.savePartDraft(part, window.currentExercises); // 先建立此部位草稿
   }
@@ -1321,50 +1465,29 @@ function _renderExerciseScreen(date, part) {
   const prefilled = window._prefilled && exList.length > 0;
   const editMode = !!window._editId;
 
-  const banner = prefilled
+  const editW = editMode ? DB.forDate(date).find(w => w.id === window._editId) : null;
+  const foreignNote = editW ? (editW.exercises || []).filter(ex => ex.from)
+    .map(ex => `${escHtml(ex.name)}（${getPartLabel(ex.from)}的${MODE_LABEL[Engine.exMode(ex)]}）`) : [];
+  const banner = foreignNote.length
+    ? `<div class="prefill-banner">${foreignNote.join('、')}要到發起的部位紀錄編輯，這裡不會動到它。</div>`
+    : prefilled
     ? `<div class="prefill-banner">已帶入上次紀錄
          <button onclick="window.currentExercises=[];window._prefilled=false;_persistDraftNow('${part}');_renderExerciseScreen('${date}','${part}')">清空</button>
        </div>` : '';
 
+  const ctx = `'${date}','${part}'`;
+  const done = new Set();
   const forms = exList.length === 0
     ? `<div class="empty-state" style="padding:20px 0"><div class="empty-icon">${ic('barbell', 'ic-lg')}</div><p>點擊「選擇動作」開始記錄</p></div>`
     : exList.map((ex, ei) => {
-        const exUnit = ex.unit || 'kg';
-        const esc = ex.name.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
-        const pr = computePR(ex.name);
-        return `<div class="exercise-item">
-          <div class="exercise-header" data-name="${esc}">
-            <div class="ex-hd-left">
-              <div class="exercise-name">${escHtml(ex.name)}</div>
-              ${pr ? `<div class="ex-pr-tag">PR ${kgToDisplayUnit(pr.weight,exUnit)} ${unitLabelFor(exUnit)} × ${pr.reps} 下</div>` : ''}
-              <div class="ex-unit-pills">
-                <button class="ex-unit-pill${exUnit==='kg'?' active':''}" onclick="_setExUnit(${ei},'kg','${date}','${part}')">kg</button>
-                <button class="ex-unit-pill${exUnit==='lbs'?' active':''}" onclick="_setExUnit(${ei},'lbs','${date}','${part}')">lbs</button>
-              </div>
-            </div>
-            <div style="display:flex;gap:6px;align-items:flex-start;padding-top:2px">
-              <button class="demo-inline-btn" onclick="showDemo(this.closest('.exercise-header').dataset.name)">示範</button>
-              <button class="demo-inline-btn" onclick="showExerciseStats(this.closest('.exercise-header').dataset.name)" aria-label="進度">${ic('chart-line', 'ic-sm')}</button>
-              <button class="btn-icon" style="color:var(--danger)" onclick="removeEx(${ei},'${date}','${part}')" aria-label="移除動作">${ic('trash')}</button>
-            </div>
-          </div>
-          <div class="set-col-headers">
-            <div class="set-col-label">組</div>
-            <div class="set-col-label">重量(${unitLabelFor(exUnit)})</div>
-            <div class="set-col-label">次數(下)</div>
-            <div></div>
-          </div>
-          ${ex.sets.map((s,si)=>`
-            <div class="set-row">
-              <div class="set-num">${si+1}</div>
-              <input class="set-input" type="number" inputmode="decimal" placeholder="0" step="0.5" min="0"
-                value="${kgToDisplayUnit(s.weight,exUnit)}" id="w-${ei}-${si}">
-              <input class="set-input" type="number" inputmode="numeric" placeholder="0" min="0"
-                value="${s.reps}" id="r-${ei}-${si}">
-              <button class="btn-icon" style="color:var(--text-secondary)" onclick="removeSet(${ei},${si},'${date}','${part}')" aria-label="刪除這組">${ic('x', 'ic-sm')}</button>
-            </div>`).join('')}
-          <button class="add-set-btn" onclick="addSet(${ei},'${date}','${part}')">＋ 新增一組</button>
-        </div>`;
+        const m = Engine.exMode(ex);
+        if (isGroupMode(m) && ex.gid) {
+          if (done.has(ex.gid)) return '';
+          done.add(ex.gid);
+          return _groupBoxHtml(exList, ex.gid, part, ctx);
+        }
+        if (Engine.isSegMode(m)) return _segBoxHtml(ex, ei, part, ctx);
+        return _normalExHtml(ex, ei, ctx);
       }).join('');
 
   // 訓練模式不顯示每部位時間列（時間由整個 session 統一處理）
@@ -1388,6 +1511,13 @@ function _renderExerciseScreen(date, part) {
     ${timeBar}
     ${banner}
     <div id="ex-forms">${forms}</div>
+    <p class="mode-add-title">加入特殊組</p>
+    <div class="mode-add">
+      <button onclick="startModePick('super',${ctx})">超級組<small>2 個動作輪流</small></button>
+      <button onclick="startModePick('giant',${ctx})">巨人組<small>3 個動作輪流</small></button>
+      <button onclick="startModePick('rp',${ctx})">休息暫停<small>同重量分段做</small></button>
+      <button onclick="startModePick('drop',${ctx})">遞減組<small>降重量接著做</small></button>
+    </div>
     <button class="btn btn-outline" style="margin-bottom:12px" onclick="openPicker('${date}','${part}')">選擇動作</button>
     ${primaryBtn}`;
 
@@ -1395,6 +1525,200 @@ function _renderExerciseScreen(date, part) {
   if (Session.isActive()) {
     document.getElementById('content').oninput = () => _persistDraftSoon(part);
   }
+}
+
+// ── 記錄畫面：各模式的框 ──
+function _setInputsHtml(ei, si, s, unit) {
+  return `<input class="set-input" type="number" inputmode="decimal" placeholder="0" step="0.5" min="0"
+      value="${kgToDisplayUnit(s.weight,unit)}" id="w-${ei}-${si}" aria-label="重量">
+    <input class="set-input" type="number" inputmode="numeric" placeholder="0" min="0"
+      value="${s.reps}" id="r-${ei}-${si}" aria-label="次數">`;
+}
+function _xBtnHtml(onclick, label) {
+  return `<button class="btn-icon" style="color:var(--text-secondary)" onclick="${onclick}" aria-label="${label}">${ic('x', 'ic-sm')}</button>`;
+}
+function _prText(ex) {
+  const m = Engine.exMode(ex), u = ex.unit || 'kg', pr = computePR(ex.name, m);
+  if (!pr) return '';
+  const w = `${kgToDisplayUnit(pr.weight, u)} ${unitLabelFor(u)}`;
+  const tag = m === 'normal' ? 'PR' : `${MODE_LABEL[m]} PR`;
+  if (m === 'rp') return `${tag} ${w} × ${pr.segs.join('+')}（${pr.reps} 下）`;
+  if (m === 'drop') return `${tag} 第一段 ${w} × ${pr.reps}`;
+  return `${tag} ${w} × ${pr.reps} 下`;
+}
+function _unitPillsHtml(ei, unit, ctx) {
+  return `<div class="ex-unit-pills">
+    <button class="ex-unit-pill${unit==='kg'?' active':''}" onclick="_setExUnit(${ei},'kg',${ctx})">kg</button>
+    <button class="ex-unit-pill${unit==='lbs'?' active':''}" onclick="_setExUnit(${ei},'lbs',${ctx})">lbs</button>
+  </div>`;
+}
+function _exToolsHtml(onRemove, removeLabel) {
+  return `<div class="ex-tools">
+    <button class="demo-inline-btn" onclick="showDemo(this.closest('[data-name]').dataset.name)">示範</button>
+    <button class="demo-inline-btn" onclick="showExerciseStats(this.closest('[data-name]').dataset.name)" aria-label="進度">${ic('chart-line', 'ic-sm')}</button>
+    <button class="btn-icon" style="color:var(--danger)" onclick="${onRemove}" aria-label="${removeLabel}">${ic('trash')}</button>
+  </div>`;
+}
+function _plateHtml(name, info) {
+  return `<div class="mode-plate"><b>${name}</b>${info ? `<span>${info}</span>` : ''}</div>`;
+}
+// 一般組（含熱身組：點組號切換）
+function _normalExHtml(ex, ei, ctx) {
+  const unit = ex.unit || 'kg', pr = _prText(ex);
+  let n = 0;
+  return `<div class="exercise-item">
+    <div class="exercise-header" data-name="${escHtml(ex.name)}">
+      <div class="ex-hd-left">
+        <div class="exercise-name">${escHtml(ex.name)}</div>
+        ${pr ? `<div class="ex-pr-tag">${pr}</div>` : ''}
+        ${_unitPillsHtml(ei, unit, ctx)}
+      </div>
+      ${_exToolsHtml(`removeEx(${ei},${ctx})`, '移除動作')}
+    </div>
+    <div class="set-col-headers">
+      <div class="set-col-label">組</div>
+      <div class="set-col-label">重量(${unitLabelFor(unit)})</div>
+      <div class="set-col-label">次數(下)</div>
+      <div></div>
+    </div>
+    ${ex.sets.map((s,si)=>`
+      <div class="set-row${s.warm?' is-warm':''}">
+        <button class="set-num set-num-btn" onclick="toggleWarm(${ei},${si},${ctx})" aria-pressed="${!!s.warm}"
+          aria-label="${s.warm ? '熱身組，點一下改回正式組' : `第 ${n+1} 組，點一下改成熱身組`}">${s.warm ? '熱' : ++n}</button>
+        ${_setInputsHtml(ei, si, s, unit)}
+        ${_xBtnHtml(`removeSet(${ei},${si},${ctx})`, '刪除這組')}
+      </div>`).join('')}
+    ${ex.sets.length <= 2 ? '<p class="mode-note">點組號可切換「熱身」，熱身組不算 PR、分數、經驗值</p>' : ''}
+    <button class="add-set-btn" onclick="addSet(${ei},${ctx})">＋ 新增一組</button>
+  </div>`;
+}
+// 超級組／巨人組：做完的輪縮成一行，只有進行中（最後一輪）或按了「修改」的輪展開
+function _groupBoxHtml(exList, gid, part, ctx) {
+  const mem = exList.map((ex, ei) => ({ ex, ei })).filter(o => o.ex.gid === gid);
+  const m = Engine.exMode(mem[0].ex), L = 'ABC';
+  const n = Math.max(...mem.map(o => o.ex.sets.length));
+  const open = window._openRounds || (window._openRounds = new Set());
+  const members = mem.map((o, k) => {
+    const pr = _prText(o.ex);
+    return `
+    <div class="mode-mbr" data-name="${escHtml(o.ex.name)}">
+      <span class="mode-letter">${L[k]}</span>
+      <div class="mode-mbr-main">
+        <div class="mode-mbr-name">${escHtml(o.ex.name)}<span class="mode-part">${getPartLabel(o.ex.part || part)}</span></div>
+        ${pr ? `<div class="ex-pr-tag">${pr}</div>` : ''}
+        ${_unitPillsHtml(o.ei, o.ex.unit || 'kg', ctx)}
+      </div>
+      ${_exToolsHtml(`removeMember(${o.ei},${ctx})`, `移除 ${L[k]}`)}
+    </div>`;
+  }).join('');
+  const val = v => v !== '' && v != null;
+  const roundHtml = r => {
+    if (r !== n - 1 && !open.has(gid + ':' + r)) {
+      const txt = mem.map((o, k) => {
+        const s = o.ex.sets[r] || {}, u = o.ex.unit || 'kg';
+        return `${L[k]} ${val(s.weight) ? kgToDisplayUnit(s.weight, u) : '—'}×${val(s.reps) ? s.reps : '—'}`;
+      }).join('　');
+      return `<div class="mode-done"><span class="mode-done-n">第 ${r+1} 輪</span><span class="mode-done-v">${txt}</span>
+        <button onclick="openRound('${gid}',${r},${ctx})">修改</button></div>`;
+    }
+    return `<div class="mode-round">
+      <div class="mode-round-hd"><span>第 ${r+1} 輪</span>${n > 1 ? `<button onclick="removeRound('${gid}',${r},${ctx})">刪除這輪</button>` : ''}</div>
+      ${mem.map((o, k) => `<div class="set-row"><span class="mode-letter">${L[k]}</span>${_setInputsHtml(o.ei, r, o.ex.sets[r] || { weight: '', reps: '' }, o.ex.unit || 'kg')}<span></span></div>`).join('')}
+    </div>`;
+  };
+  return `<div class="exercise-item mode-box">
+    ${_plateHtml(MODE_LABEL[m], `第 ${n} 輪`)}
+    ${members}
+    <div class="set-col-headers mode-cols"><div></div><div class="set-col-label">重量</div><div class="set-col-label">次數(下)</div><div></div></div>
+    ${[...Array(n).keys()].map(roundHtml).join('')}
+    <button class="add-set-btn" onclick="addRound('${gid}',${ctx})">＋ 新增一輪（整輪做完才開始休息計時）</button>
+  </div>`;
+}
+// 休息暫停／遞減組：一個框裡一段一段記
+function _segBoxHtml(ex, ei, part, ctx) {
+  const m = Engine.exMode(ex), unit = ex.unit || 'kg', rest = ex.rest || 15, pr = _prText(ex);
+  const ws = ex.sets.map(s => ({ w: parseFloat(s.weight) || 0, r: parseInt(s.reps) || 0 }));
+  const gap = m === 'rp' ? `休 ${rest} 秒` : '降重量';
+  const sum = ws.reduce((t, s) => t + s.r, 0);
+  const total = m === 'rp'
+    ? `${kgToDisplayUnit(ws[0].w, unit)} ${unitLabelFor(unit)} × ${ws.map(s => s.r).join('+')} ＝ ${sum} 下`
+    : `${ws.map(s => kgToDisplayUnit(s.w, unit)).join(' → ')} ${unitLabelFor(unit)}，${sum} 下`;
+  return `<div class="exercise-item mode-box">
+    ${_plateHtml(MODE_LABEL[m], m === 'rp' ? `段間休 ${rest} 秒` : '降重量接著做')}
+    <div class="exercise-header" data-name="${escHtml(ex.name)}">
+      <div class="ex-hd-left">
+        <div class="exercise-name">${escHtml(ex.name)}${ex.part && ex.part !== part ? `<span class="mode-part">${getPartLabel(ex.part)}</span>` : ''}</div>
+        ${pr ? `<div class="ex-pr-tag">${pr}</div>` : ''}
+        ${_unitPillsHtml(ei, unit, ctx)}
+      </div>
+      ${_exToolsHtml(`removeEx(${ei},${ctx})`, '移除')}
+    </div>
+    ${m === 'rp' ? `<div class="mode-rest"><span>段間休息</span><div class="mode-rest-adj">
+      <button onclick="setRest(${ei},-5,${ctx})" aria-label="少 5 秒">－</button>${rest} 秒<button onclick="setRest(${ei},5,${ctx})" aria-label="多 5 秒">＋</button></div></div>` : ''}
+    <div class="set-col-headers"><div class="set-col-label">段</div><div class="set-col-label">重量(${unitLabelFor(unit)})</div><div class="set-col-label">次數(下)</div><div></div></div>
+    ${ex.sets.map((s, si) => `${si ? `<div class="mode-gap">${gap}</div>` : ''}
+      <div class="set-row"><div class="set-num">${si+1}</div>${_setInputsHtml(ei, si, s, unit)}${_xBtnHtml(`removeSet(${ei},${si},${ctx})`, '刪除這段')}</div>`).join('')}
+    ${ex.sets.length > 1 ? `<div class="mode-total"><span>合計</span><span>${total}</span></div>` : ''}
+    <button class="add-set-btn" onclick="addSeg(${ei},${ctx})">${m === 'rp' ? `＋ 下一段（同重量，倒數 ${rest} 秒）` : '＋ 下一段（填新重量，不計時）'}</button>
+  </div>`;
+}
+// 熱身組切換
+function toggleWarm(ei, si, date, part) {
+  _syncInputs();
+  const s = window.currentExercises[ei].sets[si];
+  if (s.warm) delete s.warm; else s.warm = true;
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+// 超級組／巨人組：新增一輪（每個動作各加一組，帶入上一輪重量），整輪做完才開始休息計時
+function addRound(gid, date, part) {
+  _syncInputs();
+  const mem = window.currentExercises.filter(ex => ex.gid === gid);
+  const n = Math.max(...mem.map(ex => ex.sets.length));
+  mem.forEach(ex => {
+    while (ex.sets.length < n) ex.sets.push({ weight: '', reps: '' });
+    ex.sets.push({ weight: ex.sets[n - 1].weight, reps: '' });
+  });
+  if (!window._editId) RestTimer.start();
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+function removeRound(gid, r, date, part) {
+  _syncInputs();
+  window.currentExercises.filter(ex => ex.gid === gid).forEach(ex => { if (ex.sets.length > 1) ex.sets.splice(r, 1); });
+  if (window._openRounds) window._openRounds.clear();
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+function openRound(gid, r, date, part) {
+  _syncInputs();
+  (window._openRounds || (window._openRounds = new Set())).add(gid + ':' + r);
+  _renderExerciseScreen(date, part);
+}
+// 移除超級組裡的一個動作：剩一個就變回一般組，巨人組剩兩個就變超級組
+function removeMember(ei, date, part) {
+  _syncInputs();
+  const list = window.currentExercises, gid = list[ei].gid;
+  list.splice(ei, 1);
+  const rest = list.filter(ex => ex.gid === gid);
+  if (rest.length === 1) { delete rest[0].mode; delete rest[0].gid; }
+  else if (rest.length === 2) rest.forEach(ex => { ex.mode = 'super'; });
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+// 休息暫停：下一段帶同重量並倒數段間休息；遞減組：重量留空、不計時
+function addSeg(ei, date, part) {
+  _syncInputs();
+  const ex = window.currentExercises[ei], last = ex.sets[ex.sets.length - 1];
+  if (ex.mode === 'rp') {
+    ex.sets.push({ weight: last.weight, reps: '' });
+    if (!window._editId) RestTimer.start(ex.rest || 15);
+  } else {
+    ex.sets.push({ weight: '', reps: '' });
+  }
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+function setRest(ei, d, date, part) {
+  _syncInputs();
+  const ex = window.currentExercises[ei];
+  ex.rest = Math.min(120, Math.max(5, (ex.rest || 15) + d));
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
 }
 
 let _persistTimer = null;
@@ -1423,14 +1747,8 @@ function endTraining() {
   }
   const s = Session.get();
   if (!s) { _render('home', {}); return; }
-  const draftParts = (s.parts || []).map(p => ({
-    part: p.part,
-    exercises: p.exercises
-      .map(ex => ({ name: ex.name, unit: ex.unit || 'kg',
-        sets: (ex.sets || []).filter(st => st.weight !== '' || st.reps !== '')
-          .map(st => ({ weight: parseFloat(st.weight) || 0, reps: parseInt(st.reps) || 0 })) }))
-      .filter(ex => ex.sets.length > 0),
-  })).filter(p => p.exercises.length > 0);
+  const draftParts = (s.parts || []).map(p => ({ part: p.part, exercises: cleanExercises(p.exercises) }))
+    .filter(p => p.exercises.length > 0);
 
   if (!draftParts.length) {
     if (!confirm('本次訓練還沒有任何紀錄，確定結束並放棄？')) return;
@@ -1444,22 +1762,18 @@ function endTraining() {
   const duration = Math.min(600, Math.max(1, Math.round((Date.now() - s.startedAt) / 60000)));
   const endStr = currentTimeStr();
   const _xpBefore = levelInfo(totalXp());
-  const prNames = [];
+  const beforePRs = prSnapshot(draftParts.flatMap(p => p.exercises));
   draftParts.forEach(p => {
-    const beforePRs = {}; p.exercises.forEach(ex => { beforePRs[ex.name] = computePR(ex.name); });
-    const payload = { date, timestamp: Date.now(), type: 'weight', bodyPart: p.part,
-      exercises: p.exercises, startTime: s.startStr, endTime: endStr, duration };
-    const existing = DB.forDate(date).find(w => w.type === 'weight' && w.bodyPart === p.part);
-    if (existing) DB.updateWorkout(existing.id, { ...payload, startTime: existing.startTime || payload.startTime });
-    else DB.addWorkout({ id: genId(), ...payload });
-    p.exercises.forEach(ex => { if (isNewPR(computePR(ex.name), beforePRs[ex.name])) prNames.push(ex.name); });
+    writePartWorkouts(date, p.part, p.exercises, { timestamp: Date.now(), startTime: s.startStr, endTime: endStr, duration });
   });
+  const prNames = newPRNames(beforePRs);
   const _xpAfter = levelInfo(totalXp());
   const _gain = _xpAfter.total - _xpBefore.total;
 
   Session.end(); window.currentExercises = []; window._editId = null; stack.length = 0;
 
-  if (typeof ANIM !== 'undefined') draftParts.forEach(p => ANIM.queuePartGlow(p.part));
+  const touched = [...new Set(draftParts.flatMap(p => [p.part, ...p.exercises.map(ex => ex.part).filter(Boolean)]))];
+  if (typeof ANIM !== 'undefined') touched.forEach(pt => ANIM.queuePartGlow(pt));
   const levelUp = _xpAfter.level > _xpBefore.level;
   const after = () => {
     _render('dayDetail', { date });
@@ -1467,7 +1781,7 @@ function endTraining() {
   };
   if (typeof ANIM === 'undefined') { showToast('訓練已儲存 ✓'); after(); return; }
   ANIM.battleResult({
-    parts: draftParts.map(p => PART_LABEL_MAP[p.part] || getPartLabel(p.part)).join('・'),
+    parts: touched.map(pt => PART_LABEL_MAP[pt] || getPartLabel(pt)).join('・'),
     gain: _gain, before: _xpBefore, after: _xpAfter, levelUp, prNames,
   }, after);
 }
@@ -1489,7 +1803,7 @@ function _syncInputs() {
 }
 
 function addExToList(name, date, part) {
-  if ((window.currentExercises||[]).find(e=>e.name===name)) { showToast('此動作已加入'); closePicker(); return; }
+  if ((window.currentExercises||[]).find(e=>e.name===name && !e.mode)) { showToast('此動作已加入'); closePicker(); return; }
   _syncInputs();
   window.currentExercises = window.currentExercises || [];
   window.currentExercises.push({name, unit: getUnit(), sets:[{weight:'',reps:''}]});
@@ -1516,9 +1830,7 @@ function removeSet(ei, si, date, part) {
 
 function saveWeightWorkout(date, part) {
   _syncInputs();
-  const exercises = (window.currentExercises||[])
-    .map(ex=>({name:ex.name, unit:ex.unit||'kg', sets:ex.sets.filter(s=>s.weight!==''||s.reps!=='').map(s=>({weight:parseFloat(s.weight)||0,reps:parseInt(s.reps)||0}))}))
-    .filter(ex=>ex.sets.length>0);
+  const exercises = cleanExercises(window.currentExercises);
   if (!exercises.length) { showToast('請填寫至少一組資料'); return; }
 
   const startTimeEl = document.getElementById('workout-start-time');
@@ -1531,22 +1843,13 @@ function saveWeightWorkout(date, part) {
     if (mins > 0 && mins <= 600) duration = mins;
   }
 
-  const payload = {date, timestamp:Date.now(), type:'weight', bodyPart:part, exercises, startTime, ...(endTime?{endTime}:{}), duration};
+  const meta = {timestamp:Date.now(), startTime, ...(endTime?{endTime}:{}), duration};
   const wasEdit = !!window._editId;
   const _xpBefore = levelInfo(totalXp());
-  // PR 比對：存檔前先記下各動作舊 PR
-  const _beforePRs = {}; exercises.forEach(ex => { _beforePRs[ex.name] = computePR(ex.name); });
-  if (wasEdit) {
-    DB.updateWorkout(window._editId, payload);
-  } else {
-    const existing = DB.forDate(date).find(w => w.type==='weight' && w.bodyPart===part);
-    if (existing) {
-      DB.updateWorkout(existing.id, {...payload, startTime: existing.startTime || payload.startTime});
-    } else {
-      DB.addWorkout({id:genId(), ...payload});
-    }
-  }
-  const prNames = exercises.map(ex => ex.name).filter(n => isNewPR(computePR(n), _beforePRs[n]));
+  // PR 比對：存檔前先記下各動作（各模式）舊 PR
+  const _beforePRs = prSnapshot(exercises);
+  writePartWorkouts(date, part, exercises, meta, window._editId);
+  const prNames = newPRNames(_beforePRs);
   const _xpAfter = levelInfo(totalXp());
   const _gain = _xpAfter.total - _xpBefore.total;
   const xpTag = _gain > 0 ? `　+${_gain} XP` : '';
@@ -1562,6 +1865,59 @@ function saveWeightWorkout(date, part) {
 // ── Exercise Picker (Bottom Sheet) ─────────────────────────────────────────
 
 let _pd='', _pp='', _peq='';  // _peq：器材篩選（''＝全部）
+// 特殊組選動作：{kind, home, chosen:[{name, part}]}；null＝一般「選擇動作」。_pp 可切到別的部位（跨部位超級組）
+let _pick = null;
+
+function startModePick(kind, date, part) {
+  _pick = { kind, home: part, chosen: [] };
+  openPicker(date, part);
+}
+function _pickTitle() {
+  if (!_pick) return '選擇動作';
+  const need = MODE_SIZE[_pick.kind];
+  return need > 1 ? `${MODE_LABEL[_pick.kind]}：選第 ${_pick.chosen.length + 1}／${need} 個動作` : `${MODE_LABEL[_pick.kind]}：選一個動作`;
+}
+function _pickPartBarHtml() {
+  if (!_pick) return '';
+  const chosen = _pick.chosen.length
+    ? `<p class="pick-chosen">已選：${_pick.chosen.map((c, k) => `${'ABC'[k]} ${escHtml(c.name)}`).join('　')}</p>` : '';
+  return `${chosen}<div class="picker-eq-bar pick-part-bar" role="group" aria-label="選部位">${BODY_PARTS.map(p =>
+    `<button class="unit-pill picker-eq-pill${_pp === p.id ? ' active' : ''}" aria-pressed="${_pp === p.id}" onclick="_setPickPart('${p.id}')">${p.label}</button>`).join('')}</div>`;
+}
+function _setPickPart(pt) {
+  _pp = pt; _peq = '';
+  _refreshPickHead();
+  const bar = document.querySelector('.picker-eq-bar:not(.pick-part-bar)'); if (bar) bar.innerHTML = _eqBarHtml();
+  _filterPicker(document.getElementById('picker-search')?.value || '');
+  const list = document.getElementById('picker-list'); if (list) list.scrollTop = 0;
+}
+function _refreshPickHead() {
+  const t = document.querySelector('#p-sheet .sheet-title'); if (t) t.textContent = _pickTitle();
+  const h = document.getElementById('pick-head'); if (h) h.innerHTML = _pickPartBarHtml();
+}
+function _pickChoose(name) {
+  _pick.chosen.push({ name, part: _pp });
+  if (_pick.chosen.length < MODE_SIZE[_pick.kind]) {
+    _refreshPickHead();
+    _filterPicker(document.getElementById('picker-search')?.value || '');
+    return;
+  }
+  const { kind, home, chosen } = _pick;
+  const gid = isGroupMode(kind) ? genId() : null;
+  _syncInputs();
+  window.currentExercises = window.currentExercises || [];
+  chosen.forEach(c => {
+    const ex = { name: c.name, unit: getUnit(), mode: kind, sets: [{ weight: '', reps: '' }] };
+    if (gid) ex.gid = gid;
+    if (c.part !== home) ex.part = c.part;
+    if (kind === 'rp') ex.rest = 15;
+    window.currentExercises.push(ex);
+  });
+  _pick = null;
+  closePicker();
+  _persistDraftNow(home);
+  _renderExerciseScreen(_pd, home);
+}
 
 function openPicker(date, part) {
   if (document.getElementById('p-sheet')) return;
@@ -1576,12 +1932,13 @@ function openPicker(date, part) {
   sheet.innerHTML = `
     <div class="sheet-handle"></div>
     <div class="sheet-top">
-      <span class="sheet-title">選擇動作</span>
+      <span class="sheet-title">${_pickTitle()}</span>
       <button class="sheet-close" onclick="closePicker()" aria-label="關閉">${ic('x')}</button>
     </div>
     <div class="sheet-search-wrap">
       <input id="picker-search" class="sheet-search-input" type="text" placeholder="搜尋動作（中英文皆可）…" autocomplete="off" oninput="_filterPicker(this.value)">
     </div>
+    <div id="pick-head">${_pickPartBarHtml()}</div>
     <div class="picker-eq-bar" role="group" aria-label="依器材篩選">${_eqBarHtml()}</div>
     <div id="picker-list" class="sheet-list">${_buildPickerList('')}</div>`;
   document.body.appendChild(sheet);
@@ -1589,6 +1946,7 @@ function openPicker(date, part) {
 }
 
 function closePicker() {
+  _pick = null;
   unlockScroll();
   ['p-sheet','p-overlay'].forEach(id=>{
     const el=document.getElementById(id); if(!el) return;
@@ -1607,11 +1965,13 @@ function _exEngName(zhName) {
 }
 
 function _buildPickerList(q) {
-  const added = new Set((window.currentExercises||[]).map(e=>e.name));
-  const last = DB.lastForPart(_pp);
+  // 一般選動作：已加入的一般組動作不能重複；特殊組：同一組不能選同一個動作兩次
+  const added = _pick ? new Set(_pick.chosen.map(c => c.name))
+    : new Set((window.currentExercises||[]).filter(e => !e.mode).map(e=>e.name));
+  const last = DB.lastForPart(_pp, true);
   const presets = PRESET_EXERCISES[_pp] || [], customs = DB.customEx(_pp);
   // 已刪除的自訂動作不再出現在「上次使用」（歷史紀錄本身不受影響）
-  const recentNames = (last ? last.exercises.map(e=>e.name) : [])
+  const recentNames = (last ? last.exercises.filter(e=>!e.from).map(e=>e.name) : [])
     .filter(n => presets.includes(n) || customs.includes(n) || !DB.isRemovedCustom(_pp, n));
   const favs = DB.favorites(_pp);
   const all = [...new Set([...favs,...recentNames,...presets,...customs])];
@@ -1676,6 +2036,7 @@ function _buildPickerList(q) {
 function _pickerTap(el) {
   const row = el.closest('.picker-ex-row');
   if (!row||row.classList.contains('is-added')) return;
+  if (_pick) { _pickChoose(row.dataset.name); return; }
   addExToList(row.dataset.name, _pd, _pp);
 }
 function _pickerDemo(el) {
@@ -1691,7 +2052,7 @@ function _eqBarHtml() {
 }
 function _setPickerEq(e) {
   _peq = e;
-  const bar = document.querySelector('.picker-eq-bar'); if (bar) bar.innerHTML = _eqBarHtml();
+  const bar = document.querySelector('.picker-eq-bar:not(.pick-part-bar)'); if (bar) bar.innerHTML = _eqBarHtml();
   _filterPicker(document.getElementById('picker-search')?.value || '');
   const list = document.getElementById('picker-list'); if (list) list.scrollTop = 0;
 }
@@ -1739,7 +2100,9 @@ function _addCustomEx() {
   const name=input?.value.trim();
   if (!name) { showToast('請輸入動作名稱'); return; }
   if (name.length > 20) { showToast('動作名稱最多 20 字'); return; }
-  DB.addCustomEx(_pp,name); addExToList(name,_pd,_pp);
+  DB.addCustomEx(_pp,name);
+  if (_pick) { _pickChoose(name); return; }
+  addExToList(name,_pd,_pp);
 }
 
 // ── Add Cardio ─────────────────────────────────────────────────────────────
@@ -1877,30 +2240,42 @@ function saveCardio(date, typeId) {
 
 // ── Exercise Stats Modal ────────────────────────────────────────────────────
 
-function showExerciseStats(name) {
-  if (document.getElementById('stats-modal')) return;
-  lockScroll();
-  const pr   = computePR(name);
+// 動作進度：各模式 PR 分開列；圖表可切模式（預設一般組，沒有一般組紀錄就用第一個有紀錄的模式）
+let _statsMode = 'normal';
+function showExerciseStats(name, mode) {
+  const existing = document.getElementById('stats-modal');
+  if (existing && !mode) return;
   const hist = DB.getExerciseHistory(name);
   const u    = unitLabel();
+  const have = Engine.MODES.filter(m => hist.some(h => h.mode === m));
+  _statsMode = mode || (have.includes('normal') || !have.length ? 'normal' : have[0]);
 
-  const prSection = pr ? `
-    <div class="stats-pr-grid">
-      <div class="stats-pr-card">
-        <div class="stats-pr-val">${kgToDisplay(pr.weight)}<span class="stats-pr-unit"> ${u}</span></div>
-        <div class="stats-pr-label">最高重量</div>
-        ${pr.date ? `<div class="stats-pr-date">${formatDateShort(pr.date)}</div>` : ''}
-      </div>
-      <div class="stats-pr-card">
-        <div class="stats-pr-val">${pr.reps}<span class="stats-pr-unit"> 下</span></div>
-        <div class="stats-pr-label">該重量最多次數</div>
-      </div>
-    </div>` : '<p style="color:var(--text-secondary);font-size:13px;text-align:center;padding:12px 0">尚無個人紀錄</p>';
+  const prRows = Engine.MODES.map(m => {
+    const pr = computePR(name, m);
+    if (!pr && m !== 'normal') return '';
+    const val = !pr ? '<span class="stats-pr-none">尚無紀錄</span>'
+      : m === 'rp' ? `${kgToDisplay(pr.weight)} ${u} × ${pr.segs.join('+')}`
+      : m === 'drop' ? `第一段 ${kgToDisplay(pr.weight)} ${u} × ${pr.reps}`
+      : `${kgToDisplay(pr.weight)} ${u} × ${pr.reps}`;
+    return `<div class="stats-pr-row"><b class="${m === 'normal' ? 'is-plain' : ''}">${MODE_SHORT[m]}</b><span>${val}</span><i>${pr && pr.date ? formatDateShort(pr.date) : ''}</i></div>`;
+  }).join('');
+  const prSection = `<div class="stats-chart-title" style="margin-bottom:6px">個人紀錄（各模式分開）</div>${prRows}`;
 
-  const weightSeries = hist.map(h => ({ value: kgToDisplay(h.maxWeight), label: h.date.slice(5) }));
-  const volSeries    = hist.map(h => ({ value: Math.round(kgToDisplay(h.totalVol)), label: h.date.slice(5) }));
+  const chartHist = _statsMode === 'all' ? hist : hist.filter(h => h.mode === _statsMode);
+  // 同一天多筆（一般＋超級）合併成一點：取最大重量、訓練量相加
+  const byDate = {};
+  chartHist.forEach(h => {
+    const d = byDate[h.date] || (byDate[h.date] = { maxWeight: 0, totalVol: 0 });
+    d.maxWeight = Math.max(d.maxWeight, h.maxWeight); d.totalVol += h.totalVol;
+  });
+  const dates = Object.keys(byDate).sort();
+  const weightSeries = dates.map(d => ({ value: kgToDisplay(byDate[d].maxWeight), label: d.slice(5) }));
+  const volSeries    = dates.map(d => ({ value: Math.round(kgToDisplay(byDate[d].totalVol)), label: d.slice(5) }));
+  const esc = escHtml(name);
+  const tabs = have.length > 1 ? `<div class="stats-mode-tabs" role="group" aria-label="圖表模式">${[...have, 'all'].map(m =>
+    `<button class="unit-pill${_statsMode === m ? ' active' : ''}" aria-pressed="${_statsMode === m}" data-name="${esc}" onclick="showExerciseStats(this.dataset.name,'${m}')">${m === 'all' ? '全部' : MODE_SHORT[m]}</button>`).join('')}</div>` : '';
 
-  const chartSection = hist.length >= 2 ? `
+  const chartSection = (tabs || '') + (dates.length >= 2 ? `
     <div style="margin-bottom:16px">
       <div class="stats-chart-title">最大重量 (${u})</div>
       ${buildSvgLineChart(weightSeries)}
@@ -1908,30 +2283,30 @@ function showExerciseStats(name) {
     <div style="margin-bottom:16px">
       <div class="stats-chart-title">單次訓練量 (${u})</div>
       ${buildSvgLineChart(volSeries, { color: '#4ade80' })}
-    </div>` : '';
+    </div>` : (hist.length ? '<p class="stats-pr-none" style="margin:8px 0 16px">這個模式的紀錄還不到兩天，累積後會出現圖表</p>' : ''));
 
   const histSection = hist.length ? `
     <div class="stats-chart-title" style="margin-bottom:6px">歷史紀錄</div>
     ${[...hist].reverse().slice(0, 10).map(h => `
       <div class="stats-hist-row">
         <span class="stats-hist-date">${formatDateShort(h.date)}</span>
-        <span class="stats-hist-val">${kgToDisplay(h.maxWeight)} ${u} × ${h.maxReps} 下</span>
+        <span class="stats-hist-tag${h.mode === 'normal' ? ' is-plain' : ''}">${MODE_SHORT[h.mode]}</span>
+        <span class="stats-hist-val">${h.text}</span>
       </div>`).join('')}` : '';
 
+  const body = `${prSection}<div style="height:16px"></div>${chartSection}${histSection}`;
+  if (existing) { existing.querySelector('.stats-body').innerHTML = body; return; }
+  lockScroll();
   const overlay = document.createElement('div');
   overlay.id = 'stats-modal'; overlay.className = 'modal-overlay';
   overlay.onclick = e => { if (e.target === overlay) closeStats(); };
   overlay.innerHTML = `
     <div class="stats-card">
       <div class="modal-header" style="padding:16px 16px 12px;flex-shrink:0">
-        <span class="modal-title">${escHtml(name)}</span>
+        <span class="modal-title">${esc}</span>
         <button class="modal-close" onclick="closeStats()" aria-label="關閉">${ic('x')}</button>
       </div>
-      <div class="stats-body">
-        ${prSection}
-        ${chartSection}
-        ${histSection}
-      </div>
+      <div class="stats-body">${body}</div>
     </div>`;
   document.body.appendChild(overlay);
   requestAnimationFrame(() => overlay.classList.add('open'));
@@ -2072,8 +2447,8 @@ function calcWorkoutXp(w) {
   let xp = 20; // 基礎：有動就有分
   if (w.type === 'weight') {
     const exs = w.exercises || [];
-    const vol  = exs.reduce((s,ex)=>s+(ex.sets||[]).reduce((s2,set)=>s2+(parseFloat(set.weight)||0)*(parseInt(set.reps)||0),0),0);
-    const sets = exs.reduce((s,ex)=>s+(ex.sets||[]).length,0);
+    const vol  = workoutVolume(w);
+    const sets = exs.reduce((s,ex)=>s+Engine.workSets(ex).length,0);
     xp += Math.round(vol / 100) + sets * 2;
   } else if (w.type === 'swim') {
     let m = parseFloat(w.distance) || 0;
@@ -2266,8 +2641,7 @@ function _obSave() {
 
 function _fmtVol(all) {
   const v = (all || []).filter(w => w.type === 'weight')
-    .reduce((s, w) => s + (w.exercises || []).reduce((s2, ex) =>
-      (ex.sets || []).reduce((s3, set) => s3 + (parseFloat(set.weight) || 0) * (parseInt(set.reps) || 0), s2), 0), 0);
+    .reduce((s, w) => s + workoutVolume(w), 0);
   return v >= 1000 ? (v / 1000).toFixed(1) + 't' : Math.round(v);
 }
 
@@ -2504,7 +2878,7 @@ if (DB.getAvatar() && Session.isActive()) {
   if (v.screen === 'addExercises' && v.part) {
     const draft = Session.getPartDraft(v.part);
     window.currentExercises = draft
-      ? draft.exercises.map(ex => ({name:ex.name, unit:ex.unit||'kg', sets:ex.sets.map(st=>({weight:st.weight,reps:st.reps}))}))
+      ? draft.exercises.map(cloneEx)
       : [];
     _render('addExercises', { date: s.date, part: v.part });
   } else {

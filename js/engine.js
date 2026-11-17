@@ -138,7 +138,7 @@ function computePartScores(opts) {
       const attrs = attributions(ex.name, w.bodyPart, exMap, exIndex);
       if (!attrs.length) return;
       let bestSet = 0;
-      (ex.sets || []).forEach(s => {
+      strengthSets(ex).forEach(s => {
         const reps = parseInt(s.reps) || 0;
         if (!reps) return;
         let load = parseFloat(s.weight) || 0;
@@ -223,6 +223,54 @@ function daysSinceWeightUpdate(entries, today) {
   return dayDiff(last, today);
 }
 
+// ── 訓練模式 ───────────────────────────────────────────────────────────────
+// exercise.mode：無＝一般組；super 超級組／giant 巨人組（sets＝每一輪，同 gid 的動作輪流做）；
+// rp 休息暫停／drop 遞減組（一個 exercise＝一個框，sets＝框裡的每一段）。
+// set.warm＝熱身組：只留紀錄，不算 PR、分數、經驗值、訓練量。
+const MODES = ['normal', 'super', 'giant', 'rp', 'drop'];
+function exMode(ex) { return MODES.includes(ex && ex.mode) ? ex.mode : 'normal'; }
+function isSegMode(mode) { return mode === 'rp' || mode === 'drop'; }
+function workSets(ex) { return ((ex && ex.sets) || []).filter(s => !s.warm); }
+// 部位分數用的組：休息暫停／遞減組只看第一段（後面是疲勞下硬撐出來的）
+function strengthSets(ex) {
+  const ws = workSets(ex);
+  return isSegMode(exMode(ex)) ? ws.slice(0, 1) : ws;
+}
+function exVolume(ex) {
+  return workSets(ex).reduce((t, s) => t + (parseFloat(s.weight) || 0) * (parseInt(s.reps) || 0), 0);
+}
+
+// 個人紀錄（各模式分開）：回傳 {weight, reps, date, segs?}；weight 為 kg
+//   一般／超級／巨人：最高重量，再比該重量下單組最多次數
+//   休息暫停：每個框取第一段重量、總次數（segs＝各段次數），先比重量再比總次數
+//   遞減組：每個框的第一段重量與次數
+function computePR(workouts, name, mode) {
+  mode = mode || 'normal';
+  const cands = [];
+  (workouts || []).forEach(w => {
+    if (w.type !== 'weight') return;
+    (w.exercises || []).forEach(ex => {
+      if (ex.name !== name || exMode(ex) !== mode) return;
+      const ws = workSets(ex).map(s => ({ weight: parseFloat(s.weight) || 0, reps: parseInt(s.reps) || 0 }));
+      if (!ws.length) return;
+      if (mode === 'rp') {
+        const segs = ws.map(s => s.reps);
+        cands.push({ weight: ws[0].weight, reps: segs.reduce((a, b) => a + b, 0), segs, date: w.date });
+      } else if (mode === 'drop') {
+        cands.push({ weight: ws[0].weight, reps: ws[0].reps, date: w.date });
+      } else {
+        ws.forEach(s => cands.push({ weight: s.weight, reps: s.reps, date: w.date }));
+      }
+    });
+  });
+  let best = null;
+  cands.forEach(c => {
+    if (c.weight <= 0 && c.reps <= 0) return;
+    if (!best || c.weight > best.weight || (c.weight === best.weight && c.reps > best.reps)) best = c;
+  });
+  return best;
+}
+
 // XP 資格：休養區間內的訓練不累積 XP
 function xpEligible(w, restPeriods) { return !isInRest(w.date, restPeriods); }
 
@@ -232,6 +280,7 @@ const Engine = {
   isInRest, restDaysBetween,
   computePartScores, computeEndurance,
   weightOn, daysSinceWeightUpdate, xpEligible,
+  MODES, exMode, isSegMode, workSets, strengthSets, exVolume, computePR,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = Engine;

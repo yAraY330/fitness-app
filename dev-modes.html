@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- 開發用：訓練模式截圖。dev-modes.html?s=rec|day|open|stats|pick[&h=高度]
+     先用 dev-seed 注入測試資料，再塞入熱身／超級組（跨部位）／休息暫停／遞減組的情境。
+     s=day/open/stats 會實際呼叫 saveWeightWorkout 存檔，並把存檔檢查結果寫進 document.title（headless --dump-dom 可讀） -->
+<meta charset="UTF-8">
+<style>
+  html, body { margin: 0; background: #333; }
+  iframe { display: block; width: 390px; height: 844px; border: 0; background: #0a0d24; }
+</style>
+<iframe id="f"></iframe>
+<script>
+const q = new URLSearchParams(location.search);
+const s = q.get('s') || 'rec';
+const f = document.getElementById('f');
+f.style.height = (q.get('h') || 844) + 'px';
+f.src = 'dev-seed.html';
+const scenario = `
+  const D = getTodayStr();
+  window._editId = null; window._prefilled = false;
+  window.currentExercises = [
+    { name: '槓鈴臥推', unit: 'kg', sets: [
+      { weight: 40, reps: '12', warm: true }, { weight: 60, reps: '6', warm: true },
+      { weight: 90, reps: '8' }, { weight: 90, reps: '7' }, { weight: 90, reps: '6' } ] },
+    { name: '啞鈴飛鳥', unit: 'kg', mode: 'super', gid: 'gA', sets: [
+      { weight: 14, reps: '12' }, { weight: 14, reps: '11' }, { weight: 14, reps: '' } ] },
+    { name: '槓鈴划船', unit: 'kg', mode: 'super', gid: 'gA', part: 'back', sets: [
+      { weight: 70, reps: '10' }, { weight: 70, reps: '10' }, { weight: 70, reps: '' } ] },
+    { name: '上斜啞鈴臥推', unit: 'kg', mode: 'rp', rest: 15, sets: [
+      { weight: 32, reps: '8' }, { weight: 32, reps: '3' }, { weight: 32, reps: '2' } ] },
+    { name: '蝴蝶機夾胸', unit: 'kg', mode: 'drop', sets: [
+      { weight: 60, reps: '10' }, { weight: 45, reps: '8' }, { weight: 30, reps: '8' } ] },
+  ];
+  window._openRounds = new Set();
+  _render('addExercises', { date: D, part: 'chest' });
+`;
+const after = {
+  rec: '',
+  save: `saveWeightWorkout(D, 'chest');`,
+  pick: `startModePick('super', D, 'chest'); _pickChoose('槓鈴臥推'); _setPickPart('back');`,
+};
+f.addEventListener('load', () => {
+  const w = f.contentWindow;
+  if (!/index\.html/.test(w.location.href)) return;  // dev-seed 會先轉址到 index.html
+  setTimeout(() => {
+    if (s === 'rec') { w.eval(scenario); return; }
+    // 訓練模式（session）：胸部含跨部位超級組，結束訓練後檢查分送結果
+    if (s === 'session') {
+      w.confirm = () => true;
+      w.eval(`Session.start(getTodayStr());` + scenario + `_persistDraftNow('chest'); endTraining();`);
+      setTimeout(() => {
+        document.title = w.eval(`(() => {
+          const ws = DB.forDate(getTodayStr()).filter(x => x.type === 'weight');
+          const b = ws.find(x => x.bodyPart === 'back'), c = ws.find(x => x.bodyPart === 'chest');
+          const ok = !Session.isActive() && b && b.exercises.length === 1 && b.exercises[0].from === 'chest' && c && c.exercises.length === 4;
+          return (ok ? 'SESSION-OK ' : 'SESSION-FAIL ') + JSON.stringify(ws.map(x => [x.bodyPart, x.exercises.map(e => e.name + ':' + (e.from||''))]));
+        })()`);
+      }, 800);
+      return;
+    }
+    if (s === 'pick') { w.eval(scenario + after.pick); return; }
+    w.eval(scenario + after.save);
+    setTimeout(() => {
+      // 存檔檢查：胸部紀錄不含划船、背部紀錄有划船且 from=chest、超級組 id 一致
+      const r = w.eval(`(() => {
+        const ws = DB.forDate(getTodayStr()).filter(x => x.type === 'weight');
+        const c = ws.find(x => x.bodyPart === 'chest'), b = ws.find(x => x.bodyPart === 'back');
+        const row = b && b.exercises.find(e => e.name === '槓鈴划船');
+        const fly = c && c.exercises.find(e => e.name === '啞鈴飛鳥');
+        const ok = c && !c.exercises.some(e => e.name === '槓鈴划船') && row && row.from === 'chest'
+          && fly && row.gid === fly.gid && fly.sets.length === 2 && row.sets.length === 2
+          && c.exercises[0].sets.filter(x => x.warm).length === 2;
+        return (ok ? 'SAVE-OK ' : 'SAVE-FAIL ') + JSON.stringify(ws.map(x => [x.bodyPart, x.exercises.map(e => e.name + ':' + (e.mode||'') + ':' + (e.from||'') + ':' + e.sets.length)]));
+      })()`);
+      document.title = r;
+      w.eval(`document.getElementById('levelup-modal')?.remove(); unlockScroll();`);
+      if (s === 'open') {
+        w.eval(`const c = DB.forDate(getTodayStr()).find(x => x.type === 'weight' && x.bodyPart === 'chest');
+          _toggleDayItem(c.id + ':1', getTodayStr());`);
+      }
+      if (s === 'back') {
+        w.eval(`const b = DB.forDate(getTodayStr()).find(x => x.type === 'weight' && x.bodyPart === 'back');
+          editWorkout(b.id, getTodayStr());`);
+      }
+      if (s === 'chestedit') {
+        w.eval(`const c = DB.forDate(getTodayStr()).find(x => x.type === 'weight' && x.bodyPart === 'chest');
+          editWorkout(c.id, getTodayStr());`);
+      }
+      if (s === 'stats') w.eval(`showExerciseStats('槓鈴臥推')`);
+      // 編輯胸部後再存一次：背部的划船不能重複、不能遺失
+      if (s === 'resave') {
+        w.eval(`const c = DB.forDate(getTodayStr()).find(x => x.type === 'weight' && x.bodyPart === 'chest');
+          editWorkout(c.id, getTodayStr());`);
+        setTimeout(() => {
+          w.eval(`saveWeightWorkout(getTodayStr(), 'chest')`);
+          document.title = w.eval(`(() => {
+            const ws = DB.forDate(getTodayStr()).filter(x => x.type === 'weight');
+            const rows = ws.flatMap(x => x.exercises).filter(e => e.name === '槓鈴划船').length;
+            return (ws.length === 2 && rows === 1 ? 'RESAVE-OK ' : 'RESAVE-FAIL ') + JSON.stringify(ws.map(x => [x.bodyPart, x.exercises.map(e => e.name + ':' + (e.from||''))]));
+          })()`);
+        }, 600);
+      }
+    }, 900);
+  }, 400);
+});
+</script>
