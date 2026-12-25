@@ -43,6 +43,40 @@ f.addEventListener('load', () => {
   if (!/index\.html/.test(w.location.href)) return;  // dev-seed 會先轉址到 index.html
   setTimeout(() => {
     if (s === 'rec') { w.eval(scenario); return; }
+    // 休息暫停／遞減組多組、長紀錄排版：seg＝記錄畫面、segday／segopen＝某天紀錄；操作與存檔結果寫進 title
+    if (s.startsWith('seg')) {
+      w.eval(`
+        var D = getTodayStr(), S = a => a.map(([weight, reps]) => ({ weight, reps }));
+        DB.forDate(D).forEach(x => DB.deleteWorkout(x.id));
+        DB.addWorkout({ id: 'old1', date: D, type: 'weight', bodyPart: 'shoulder', startTime: '21:35', endTime: '22:45', duration: 70, exercises: [
+          { name: '啞鈴肩推', unit: 'lbs', sets: [{ weight: 9, reps: 12, warm: true }, { weight: 13, reps: 10, warm: true }, ...S([[24.95, 6], [24.95, 6], [24.95, 4], [18.14, 4], [18.14, 7], [18.14, 6]])] },
+          { name: '坐姿肩推機（對握）', unit: 'kg', mode: 'rp', rest: 15, sets: S([[27.5, 6], [27.5, 1], [27.5, 8], [27.5, 4], [27.5, 4], [20, 4]]) },
+          { name: 'Horizontal Leg Press', unit: 'lbs', sets: S([[27.22, 10], [27.22, 10], [36.29, 10], [31.75, 10], [31.75, 10], [45.36, 10]]) },
+          { name: '繩索側平舉', unit: 'kg', sets: S([[4.75, 8], [4.75, 6], [4.75, 5]]) },
+          { name: '蝴蝶機夾胸', unit: 'kg', mode: 'drop', sets: S([[60, 10], [45, 8], [30, 8]]) },
+          { name: '啞鈴飛鳥', unit: 'kg', mode: 'super', gid: 'g', sets: S([[14, 12], [16, 11], [18, 10], [20, 9]]) },
+          { name: '槓鈴划船', unit: 'kg', mode: 'super', gid: 'g', sets: S([[70, 10], [75, 10], [80, 8], [85, 6]]) },
+        ] });`);
+      if (s !== 'seg') { w.eval(`dayDetail({ date: D }, { title: document.getElementById('header-title'), right: document.getElementById('header-right') }); ${s === 'segopen' ? "_toggleDayItem('old1:1', D);" : ''}`); }
+      else {
+        w.eval(`window._editId = null; window._prefilled = false;
+          window.currentExercises = [{ name: '坐姿肩推機（對握）', unit: 'kg', mode: 'rp', rest: 15, sets: [{ weight: '', reps: '' }] },
+            { name: '蝴蝶機夾胸', unit: 'kg', mode: 'drop', sets: S([[60, 10], [45, 8]]) }];
+          _render('addExercises', { date: D, part: 'shoulder' });
+          const T = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
+          T('w-0-0', '27.5'); T('r-0-0', '6'); T('r-0-1', '1');
+          addSegSet(0, D, 'shoulder'); T('r-0-2', '8'); T('r-0-3', '4');
+          addSegSet(0, D, 'shoulder'); T('r-0-4', '4'); T('w-0-5', '20'); T('r-0-5', '4');
+          addSegSet(1, D, 'shoulder'); T('r-1-2', '9'); addSeg(1, 1, D, 'shoulder'); T('w-1-3', '45'); T('r-1-3', '7');
+          addSegSet(0, D, 'shoulder'); _syncInputs();
+          const got = cleanExercises(window.currentExercises).map(setsSummary).join(' | ');
+          removeSegSet(0, 3, D, 'shoulder');
+          const again = cleanExercises(loadPartExercises({ date: '2000-01-01', exercises: cleanExercises(window.currentExercises) }, 'shoulder')).map(setsSummary).join(' | ');
+          window._segResult = (got === '27.5×(6+1)・27.5×(8+4)・27.5×4+20×4 kg | 60→45 kg・18・16 下' && again === got ? 'SEG-OK ' : 'SEG-FAIL ') + got + ' // ' + again;`);
+        document.title = w._segResult;
+      }
+      return;
+    }
     // 訓練模式（session）：胸部含跨部位超級組，結束訓練後檢查分送結果
     if (s === 'session') {
       w.confirm = () => true;

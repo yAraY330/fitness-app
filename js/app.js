@@ -387,7 +387,7 @@ const DB = {
         if (!sets.length) return null;
         const maxW = Math.max(0, ...sets.map(s => parseFloat(s.weight) || 0));
         const maxR = Math.max(0, ...sets.map(s => parseInt(s.reps) || 0));
-        return { date: w.date, mode: Engine.exMode(ex), maxWeight: maxW, totalVol: Engine.exVolume(ex), maxReps: maxR, text: setsSummary(ex) };
+        return { date: w.date, mode: Engine.exMode(ex), maxWeight: maxW, totalVol: Engine.exVolume(ex), maxReps: maxR, text: setsSummaryHtml(ex) };
       })).filter(Boolean);
   },
 };
@@ -413,17 +413,32 @@ const MODE_LABEL = { normal: '一般', super: '超級組', giant: '巨人組', r
 const MODE_SHORT = { normal: '一般', super: '超級', giant: '巨人', rp: '休停', drop: '遞減' };
 const MODE_SIZE  = { super: 2, giant: 3, rp: 1, drop: 1 };
 const isGroupMode = m => m === 'super' || m === 'giant';
-// 一行摘要（檢視用，不含熱身）：一般「90 kg 8・7・6」、休息暫停「32 kg 8+3+2」、遞減「60→45→30 kg・26 下」
+// 一行摘要（檢視用，不含熱身）：一般「90 kg 8・7・6」、休息暫停「32 kg 8+3・7+2」（・＝下一組）、遞減「60→45→30 kg・26・24 下」
 function setsSummary(ex) {
   const u = ex.unit || 'kg', ul = unitLabelFor(u), m = Engine.exMode(ex);
-  const ws = Engine.workSets(ex).map(s => ({ w: parseFloat(s.weight) || 0, r: parseInt(s.reps) || 0 }));
+  const num = s => ({ w: parseFloat(s.weight) || 0, r: parseInt(s.reps) || 0 });
+  const ws = Engine.workSets(ex).map(num);
   if (!ws.length) return '只有熱身';
   const wt = w => w > 0 ? kgToDisplayUnit(w, u) : '自重';
-  if (m === 'rp') return `${wt(ws[0].w)}${ws[0].w > 0 ? ' ' + ul : ''}　${ws.map(s => s.r).join('+')}`;
-  if (m === 'drop') return `${ws.map(s => s.w > 0 ? kgToDisplayUnit(s.w, u) : '自重').join('→')} ${ul}・${ws.reduce((t, s) => t + s.r, 0)} 下`;
+  if (Engine.isSegMode(m)) {
+    const gs = Engine.segGroups(ex).map(g => g.map(num));
+    if (m === 'rp') {
+      const reps = g => g.map(s => s.r).join('+');
+      if (ws.every(s => s.w === ws[0].w)) return `${wt(ws[0].w)}${ws[0].w > 0 ? ' ' + ul : ''}　${gs.map(reps).join('・')}`;
+      return `${gs.map(g => g.every(s => s.w === g[0].w) ? `${wt(g[0].w)}×${g.length > 1 ? `(${reps(g)})` : reps(g)}` : g.map(s => `${wt(s.w)}×${s.r}`).join('+')).join('・')} ${ul}`;
+    }
+    const chain = g => g.map(s => wt(s.w)).join('→'), sum = g => g.reduce((t, s) => t + s.r, 0);
+    if (gs.every(g => chain(g) === chain(gs[0]))) return `${chain(gs[0])} ${ul}・${gs.map(sum).join('・')} 下`;
+    return gs.map(g => `${chain(g)} ${ul} ${sum(g)} 下`).join('・');
+  }
   const same = ws.every(s => s.w === ws[0].w);
   return same ? `${wt(ws[0].w)}${ws[0].w > 0 ? ' ' + ul : ''}　${ws.map(s => s.r).join('・')}`
               : `${ws.map(s => `${wt(s.w)}×${s.r}`).join('・')} ${ul}`;
+}
+// 摘要的 HTML：只在「・」之間換行，不會把一組拆成兩行
+function setsSummaryHtml(ex) {
+  const p = setsSummary(ex).split('・');
+  return p.map((t, i) => `<span class="nb">${t}${i < p.length - 1 ? '・' : ''}</span>`).join('<wbr>');
 }
 // 一筆訓練的訓練量（kg）：不含熱身組
 function workoutVolume(w) { return (w.exercises || []).reduce((t, ex) => t + Engine.exVolume(ex), 0); }
@@ -431,7 +446,12 @@ function workoutVolume(w) { return (w.exercises || []).reduce((t, ex) => t + Eng
 // 複製一個動作（保留模式欄位；sets 保留原值，草稿中可能是字串）
 function cloneEx(ex) {
   const c = { name: ex.name, unit: ex.unit || 'kg',
-    sets: (ex.sets || []).map(s => s.warm ? { weight: s.weight, reps: s.reps, warm: true } : { weight: s.weight, reps: s.reps }) };
+    sets: (ex.sets || []).map(s => {
+      const o = { weight: s.weight, reps: s.reps };
+      if (s.warm) o.warm = true;
+      if (s.g != null) o.g = s.g;
+      return o;
+    }) };
   ['mode', 'gid', 'part', 'from', 'rest'].forEach(k => { if (ex[k] != null) c[k] = ex[k]; });
   return c;
 }
@@ -455,7 +475,13 @@ function cleanExercises(list) {
       return;
     }
     const c = cloneEx(ex);
-    c.sets = c.sets.filter(filled).map(num);
+    if (Engine.isSegMode(c.mode)) {
+      // 先分組再去掉沒做的段，組別才不會錯位；休息暫停第二段沒填重量＝跟第一段一樣
+      const groups = _normSegs(c);
+      if (c.mode === 'rp') groups.forEach(g => g.forEach((s, k) => { if (k && s.weight === '') s.weight = g[0].weight; }));
+      c.sets = groups.map(g => g.filter(filled)).filter(g => g.length)
+        .flatMap((g, gi) => g.map(s => ({ ...num(s), g: gi })));
+    } else c.sets = c.sets.filter(filled).map(num);
     if (c.sets.length) out.push(c);
   });
   return out;
@@ -1296,8 +1322,8 @@ function _dayExListHtml(w, ws, date) {
       ws.filter(o => o.type === 'weight').forEach(o => (o.exercises || []).forEach(e => { if (e.gid === ex.gid) mem.push({ e, part: o.bodyPart }); }));
       const n = Math.max(...mem.map(o => Engine.workSets(o.e).length));
       const lines = mem.map((o, k) => `<span class="day-gr"><span class="day-letter">${'ABC'[k]}</span>
-        <span class="day-nm">${escHtml(o.e.name)}${o.part !== w.bodyPart ? `<span class="day-sub">記在${getPartLabel(o.part)}</span>` : ''}</span>
-        <span class="day-v">${setsSummary(o.e)}</span></span>`).join('');
+        <span class="day-main"><span class="day-nm">${escHtml(o.e.name)}${o.part !== w.bodyPart ? `<span class="day-sub">記在${getPartLabel(o.part)}</span>` : ''}</span>
+        <span class="day-v">${setsSummaryHtml(o.e)}</span></span></span>`).join('');
       const head = `<span class="day-gtag"><b>${MODE_SHORT[m]}</b><i>${n} 輪</i></span><span class="day-gl">${lines}</span>`;
       const detail = open ? `<div class="day-open">
         <table class="day-tbl"><thead><tr><th></th>${mem.map((o, k) => `<th>${'ABC'[k]}</th>`).join('')}</tr></thead><tbody>
@@ -1308,11 +1334,11 @@ function _dayExListHtml(w, ws, date) {
     const warm = (ex.sets || []).filter(s => s.warm);
     const tag = m === 'normal' ? '<span class="day-tag"></span>' : `<span class="day-tag is-on">${MODE_SHORT[m]}</span>`;
     const sub = m === 'normal' && warm.length ? `<span class="day-sub">＋熱身 ${warm.length} 組</span>` : '';
-    const row = btn(`${tag}<span class="day-nm">${escHtml(ex.name)}${sub}</span><span class="day-v">${setsSummary(ex)}</span>`);
+    const row = btn(`${tag}<span class="day-main"><span class="day-nm">${escHtml(ex.name)}${sub}</span><span class="day-v">${setsSummaryHtml(ex)}</span></span>`);
     if (!open) return row;
     let n = 0;
     const lines = Engine.isSegMode(m)
-      ? Engine.workSets(ex).map((s, k) => `第 ${k + 1} 段：${_setLine(s, u)}`).join('<br>') + (m === 'rp' ? `<br><span class="day-sub">段間休 ${ex.rest || 15} 秒</span>` : '')
+      ? Engine.segGroups(ex).map((g, k) => `第 ${k + 1} 組：${g.map(s => `<span class="nb">${_setLine(s, u)}</span>`).join(' → ')}`).join('<br>') + (m === 'rp' ? `<br><span class="day-sub">段間休 ${ex.rest || 15} 秒</span>` : '')
       : (ex.sets || []).map(s => s.warm ? `<span class="day-warm">熱身：${_setLine(s, u)}</span>` : `第 ${++n} 組：${_setLine(s, u)}`).join('<br>');
     return row + `<div class="day-open"><div class="sets-text">${lines}</div>${_dayToolsHtml([ex.name])}</div>`;
   }).join('');
@@ -1515,7 +1541,7 @@ function _renderExerciseScreen(date, part) {
     <div class="mode-add">
       <button onclick="startModePick('super',${ctx})">超級組<small>2 個動作輪流</small></button>
       <button onclick="startModePick('giant',${ctx})">巨人組<small>3 個動作輪流</small></button>
-      <button onclick="startModePick('rp',${ctx})">休息暫停<small>同重量分段做</small></button>
+      <button onclick="startModePick('rp',${ctx})">休息暫停<small>停一下再做幾下</small></button>
       <button onclick="startModePick('drop',${ctx})">遞減組<small>降重量接著做</small></button>
     </div>
     <button class="btn btn-outline" style="margin-bottom:12px" onclick="openPicker('${date}','${part}')">選擇動作</button>
@@ -1634,17 +1660,47 @@ function _groupBoxHtml(exList, gid, part, ctx) {
     <button class="add-set-btn" onclick="addRound('${gid}',${ctx})">＋ 新增一輪（整輪做完才開始休息計時）</button>
   </div>`;
 }
-// 休息暫停／遞減組：一個框裡一段一段記
+// 休息暫停／遞減組編輯前整理：每段標上第幾組（舊紀錄也適用）；休息暫停每組固定兩格
+function _normSegs(ex) {
+  const groups = Engine.segGroups(ex);
+  if (!groups.length) groups.push([{ weight: '', reps: '' }]);
+  if (ex.mode === 'rp') groups.forEach(g => { if (g.length < 2) g.push({ weight: g[0].weight, reps: '' }); });
+  groups.forEach((g, gi) => g.forEach(s => { s.g = gi; }));
+  ex.sets = groups.flat();
+  return groups;
+}
+// 休息暫停：第一格改重量時，第二格沒另外改過就跟著變
+function _followWeight(el, ei, si) {
+  const next = document.getElementById(`w-${ei}-${si + 1}`);
+  const prev = el.dataset.prev ?? el.defaultValue;
+  if (next && (next.value === '' || next.value === prev)) next.value = el.value;
+  el.dataset.prev = el.value;
+}
+// 休息暫停／遞減組：一個框裡一組一組記，每組再分段
 function _segBoxHtml(ex, ei, part, ctx) {
-  const m = Engine.exMode(ex), unit = ex.unit || 'kg', rest = ex.rest || 15, pr = _prText(ex);
-  const ws = ex.sets.map(s => ({ w: parseFloat(s.weight) || 0, r: parseInt(s.reps) || 0 }));
-  const gap = m === 'rp' ? `休 ${rest} 秒` : '降重量';
-  const sum = ws.reduce((t, s) => t + s.r, 0);
-  const total = m === 'rp'
-    ? `${kgToDisplayUnit(ws[0].w, unit)} ${unitLabelFor(unit)} × ${ws.map(s => s.r).join('+')} ＝ ${sum} 下`
-    : `${ws.map(s => kgToDisplayUnit(s.w, unit)).join(' → ')} ${unitLabelFor(unit)}，${sum} 下`;
+  const m = Engine.exMode(ex), rp = m === 'rp', unit = ex.unit || 'kg', rest = ex.rest || 15, pr = _prText(ex);
+  const groups = _normSegs(ex);
+  const sum = ex.sets.reduce((t, s) => t + (parseInt(s.reps) || 0), 0);
+  let si = 0;
+  const groupHtml = (g, gi) => {
+    const last = gi === groups.length - 1;
+    const rows = g.map((s, k) => {
+      const i = si++;
+      const gap = !k ? '' : !rp ? '<div class="mode-gap">降重量</div>'
+        : last && !window._editId ? `<div class="mode-gap"><button onclick="RestTimer.start(${rest})">休 ${rest} 秒・點我倒數</button></div>`
+        : `<div class="mode-gap">休 ${rest} 秒</div>`;
+      const x = !rp && g.length > 1 ? _xBtnHtml(`removeSet(${ei},${i},${ctx})`, '刪除這段') : '<span></span>';
+      return `${gap}<div class="set-row"${rp && !k ? ` oninput="if (event.target.id === 'w-${ei}-${i}') _followWeight(event.target,${ei},${i})"` : ''}>
+        <div class="set-num">${k + 1}</div>${_setInputsHtml(ei, i, s, unit)}${x}</div>`;
+    }).join('');
+    return `<div class="mode-round">
+      <div class="mode-round-hd"><span>第 ${gi + 1} 組</span>${groups.length > 1 ? `<button onclick="removeSegSet(${ei},${gi},${ctx})">刪除這組</button>` : ''}</div>
+      ${rows}
+      ${rp ? '' : `<button class="mode-seg-add" onclick="addSeg(${ei},${gi},${ctx})">＋ 下一段（降重量，不計時）</button>`}
+    </div>`;
+  };
   return `<div class="exercise-item mode-box">
-    ${_plateHtml(MODE_LABEL[m], m === 'rp' ? `段間休 ${rest} 秒` : '降重量接著做')}
+    ${_plateHtml(MODE_LABEL[m], rp ? `段間休 ${rest} 秒` : '降重量接著做')}
     <div class="exercise-header" data-name="${escHtml(ex.name)}">
       <div class="ex-hd-left">
         <div class="exercise-name">${escHtml(ex.name)}${ex.part && ex.part !== part ? `<span class="mode-part">${getPartLabel(ex.part)}</span>` : ''}</div>
@@ -1653,13 +1709,12 @@ function _segBoxHtml(ex, ei, part, ctx) {
       </div>
       ${_exToolsHtml(`removeEx(${ei},${ctx})`, '移除')}
     </div>
-    ${m === 'rp' ? `<div class="mode-rest"><span>段間休息</span><div class="mode-rest-adj">
+    ${rp ? `<div class="mode-rest"><span>段間休息</span><div class="mode-rest-adj">
       <button onclick="setRest(${ei},-5,${ctx})" aria-label="少 5 秒">－</button>${rest} 秒<button onclick="setRest(${ei},5,${ctx})" aria-label="多 5 秒">＋</button></div></div>` : ''}
     <div class="set-col-headers"><div class="set-col-label">段</div><div class="set-col-label">重量(${unitLabelFor(unit)})</div><div class="set-col-label">次數(下)</div><div></div></div>
-    ${ex.sets.map((s, si) => `${si ? `<div class="mode-gap">${gap}</div>` : ''}
-      <div class="set-row"><div class="set-num">${si+1}</div>${_setInputsHtml(ei, si, s, unit)}${_xBtnHtml(`removeSet(${ei},${si},${ctx})`, '刪除這段')}</div>`).join('')}
-    ${ex.sets.length > 1 ? `<div class="mode-total"><span>合計</span><span>${total}</span></div>` : ''}
-    <button class="add-set-btn" onclick="addSeg(${ei},${ctx})">${m === 'rp' ? `＋ 下一段（同重量，倒數 ${rest} 秒）` : '＋ 下一段（填新重量，不計時）'}</button>
+    ${groups.map(groupHtml).join('')}
+    ${sum ? `<div class="mode-total"><span>合計</span><span>${groups.length} 組，${sum} 下</span></div>` : ''}
+    <button class="add-set-btn" onclick="addSegSet(${ei},${ctx})">＋ 新增一組</button>
   </div>`;
 }
 // 熱身組切換
@@ -1702,16 +1757,26 @@ function removeMember(ei, date, part) {
   else if (rest.length === 2) rest.forEach(ex => { ex.mode = 'super'; });
   _persistDraftNow(part); _renderExerciseScreen(date, part);
 }
-// 休息暫停：下一段帶同重量並倒數段間休息；遞減組：重量留空、不計時
-function addSeg(ei, date, part) {
+// 遞減組：在第 gi 組後面加一段；重量留空、不計時
+function addSeg(ei, gi, date, part) {
   _syncInputs();
-  const ex = window.currentExercises[ei], last = ex.sets[ex.sets.length - 1];
-  if (ex.mode === 'rp') {
-    ex.sets.push({ weight: last.weight, reps: '' });
-    if (!window._editId) RestTimer.start(ex.rest || 15);
-  } else {
-    ex.sets.push({ weight: '', reps: '' });
-  }
+  const sets = window.currentExercises[ei].sets;
+  sets.splice(sets.map(s => s.g).lastIndexOf(gi) + 1, 0, { weight: '', reps: '', g: gi });
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+// 休息暫停／遞減組：新增一組（帶上一組第一段的重量），開始組間休息計時
+function addSegSet(ei, date, part) {
+  _syncInputs();
+  const ex = window.currentExercises[ei], groups = _normSegs(ex);
+  ex.sets.push({ weight: groups[groups.length - 1][0].weight, reps: '', g: groups.length });
+  _normSegs(ex);
+  if (!window._editId) RestTimer.start();
+  _persistDraftNow(part); _renderExerciseScreen(date, part);
+}
+function removeSegSet(ei, gi, date, part) {
+  _syncInputs();
+  const ex = window.currentExercises[ei];
+  ex.sets = ex.sets.filter(s => s.g !== gi);
   _persistDraftNow(part); _renderExerciseScreen(date, part);
 }
 function setRest(ei, d, date, part) {

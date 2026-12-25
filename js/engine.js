@@ -225,16 +225,29 @@ function daysSinceWeightUpdate(entries, today) {
 
 // ── 訓練模式 ───────────────────────────────────────────────────────────────
 // exercise.mode：無＝一般組；super 超級組／giant 巨人組（sets＝每一輪，同 gid 的動作輪流做）；
-// rp 休息暫停／drop 遞減組（一個 exercise＝一個框，sets＝框裡的每一段）。
+// rp 休息暫停／drop 遞減組：一個框裡有好幾組，sets＝攤平的每一段，set.g＝第幾組（0 起算）。
+// 舊紀錄沒有 g：休息暫停每兩段算一組（做 X 下 → 休息暫停 → 再做 n 下），遞減組整框算一組。
 // set.warm＝熱身組：只留紀錄，不算 PR、分數、經驗值、訓練量。
 const MODES = ['normal', 'super', 'giant', 'rp', 'drop'];
 function exMode(ex) { return MODES.includes(ex && ex.mode) ? ex.mode : 'normal'; }
 function isSegMode(mode) { return mode === 'rp' || mode === 'drop'; }
 function workSets(ex) { return ((ex && ex.sets) || []).filter(s => !s.warm); }
-// 部位分數用的組：休息暫停／遞減組只看第一段（後面是疲勞下硬撐出來的）
+// 休息暫停／遞減組：把攤平的段分回一組一組 → [[段, 段], …]
+function segGroups(ex) {
+  const ws = workSets(ex), out = [];
+  const tagged = ws.some(s => s.g != null), size = exMode(ex) === 'rp' ? 2 : Infinity;
+  let cur = null;
+  ws.forEach(s => {
+    const isNew = !out.length || (tagged ? s.g != null && s.g !== cur : out[out.length - 1].length >= size);
+    if (isNew) { out.push([]); cur = s.g; }
+    out[out.length - 1].push(s);
+  });
+  return out;
+}
+// 部位分數用的組：休息暫停／遞減組只看每組的第一段（後面是疲勞下硬撐出來的）
 function strengthSets(ex) {
   const ws = workSets(ex);
-  return isSegMode(exMode(ex)) ? ws.slice(0, 1) : ws;
+  return isSegMode(exMode(ex)) ? segGroups(ex).map(g => g[0]) : ws;
 }
 function exVolume(ex) {
   return workSets(ex).reduce((t, s) => t + (parseFloat(s.weight) || 0) * (parseInt(s.reps) || 0), 0);
@@ -242,8 +255,9 @@ function exVolume(ex) {
 
 // 個人紀錄（各模式分開）：回傳 {weight, reps, date, segs?}；weight 為 kg
 //   一般／超級／巨人：最高重量，再比該重量下單組最多次數
-//   休息暫停：每個框取第一段重量、總次數（segs＝各段次數），先比重量再比總次數
-//   遞減組：每個框的第一段重量與次數
+//   休息暫停：比單獨一組；取該組第一段重量、總次數（segs＝各段次數），先比重量再比總次數；
+//             暫停後降了重量的段不算進次數（不然會變成用較重的重量做了那麼多下）
+//   遞減組：比每一組的第一段重量與次數
 function computePR(workouts, name, mode) {
   mode = mode || 'normal';
   const cands = [];
@@ -254,10 +268,13 @@ function computePR(workouts, name, mode) {
       const ws = workSets(ex).map(s => ({ weight: parseFloat(s.weight) || 0, reps: parseInt(s.reps) || 0 }));
       if (!ws.length) return;
       if (mode === 'rp') {
-        const segs = ws.map(s => s.reps);
-        cands.push({ weight: ws[0].weight, reps: segs.reduce((a, b) => a + b, 0), segs, date: w.date });
+        segGroups(ex).forEach(g => {
+          const w0 = parseFloat(g[0].weight) || 0;
+          const segs = g.filter(s => (parseFloat(s.weight) || 0) >= w0).map(s => parseInt(s.reps) || 0);
+          cands.push({ weight: w0, reps: segs.reduce((a, b) => a + b, 0), segs, date: w.date });
+        });
       } else if (mode === 'drop') {
-        cands.push({ weight: ws[0].weight, reps: ws[0].reps, date: w.date });
+        segGroups(ex).forEach(g => cands.push({ weight: parseFloat(g[0].weight) || 0, reps: parseInt(g[0].reps) || 0, date: w.date }));
       } else {
         ws.forEach(s => cands.push({ weight: s.weight, reps: s.reps, date: w.date }));
       }
@@ -280,7 +297,7 @@ const Engine = {
   isInRest, restDaysBetween,
   computePartScores, computeEndurance,
   weightOn, daysSinceWeightUpdate, xpEligible,
-  MODES, exMode, isSegMode, workSets, strengthSets, exVolume, computePR,
+  MODES, exMode, isSegMode, workSets, segGroups, strengthSets, exVolume, computePR,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
