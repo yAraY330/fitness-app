@@ -1487,6 +1487,7 @@ function _setExUnit(ei, unit, date, part) {
 }
 
 function _renderExerciseScreen(date, part) {
+  window._recDate = date;
   const exList = window.currentExercises || [];
   const prefilled = window._prefilled && exList.length > 0;
   const editMode = !!window._editId;
@@ -1572,6 +1573,23 @@ function _prText(ex) {
   if (m === 'drop') return `${tag} 第一段 ${w} × ${pr.reps}`;
   return `${tag} ${w} × ${pr.reps} 下`;
 }
+// 上次做這個動作的成績（這天以前最近一次）：優先同模式，沒有就用別的模式並標出來
+function _lastHtml(ex) {
+  const m = Engine.exMode(ex), date = window._recDate || getTodayStr();
+  let best = null;
+  DB._load().workouts.forEach(w => {
+    if (w.type !== 'weight' || w.date >= date) return;
+    (w.exercises || []).forEach(e => {
+      if (e.name !== ex.name || !Engine.workSets(e).length) return;
+      const same = Engine.exMode(e) === m;
+      if (!best || (same && !best.same) || (same === best.same && w.date > best.date)) best = { e, same, date: w.date };
+    });
+  });
+  if (!best) return '';
+  const tag = best.same ? '' : `（${MODE_LABEL[Engine.exMode(best.e)]}）`;
+  const [, mo, d] = best.date.split('-').map(Number);
+  return `<div class="ex-last"><span class="ex-last-d">上次 ${mo}/${d}${tag}</span><span>${setsSummaryHtml({ ...best.e, unit: ex.unit || 'kg' })}</span></div>`;
+}
 function _unitPillsHtml(ei, unit, ctx) {
   return `<div class="ex-unit-pills">
     <button class="ex-unit-pill${unit==='kg'?' active':''}" onclick="_setExUnit(${ei},'kg',${ctx})">kg</button>
@@ -1601,6 +1619,7 @@ function _normalExHtml(ex, ei, ctx) {
       </div>
       ${_exToolsHtml(`removeEx(${ei},${ctx})`, '移除動作')}
     </div>
+    ${_lastHtml(ex)}
     <div class="set-col-headers">
       <div class="set-col-label">組</div>
       <div class="set-col-label">重量(${unitLabelFor(unit)})</div>
@@ -1635,6 +1654,7 @@ function _groupBoxHtml(exList, gid, part, ctx) {
         ${_unitPillsHtml(o.ei, o.ex.unit || 'kg', ctx)}
       </div>
       ${_exToolsHtml(`removeMember(${o.ei},${ctx})`, `移除 ${L[k]}`)}
+      ${_lastHtml(o.ex)}
     </div>`;
   }).join('');
   const val = v => v !== '' && v != null;
@@ -1709,6 +1729,7 @@ function _segBoxHtml(ex, ei, part, ctx) {
       </div>
       ${_exToolsHtml(`removeEx(${ei},${ctx})`, '移除')}
     </div>
+    ${_lastHtml(ex)}
     ${rp ? `<div class="mode-rest"><span>段間休息</span><div class="mode-rest-adj">
       <button onclick="setRest(${ei},-5,${ctx})" aria-label="少 5 秒">－</button>${rest} 秒<button onclick="setRest(${ei},5,${ctx})" aria-label="多 5 秒">＋</button></div></div>` : ''}
     <div class="set-col-headers"><div class="set-col-label">段</div><div class="set-col-label">重量(${unitLabelFor(unit)})</div><div class="set-col-label">次數(下)</div><div></div></div>
@@ -1861,7 +1882,9 @@ function _syncInputs() {
     ex.sets.forEach((s,si) => {
       const w = document.getElementById(`w-${ei}-${si}`);
       const r = document.getElementById(`r-${ei}-${si}`);
-      if (w) s.weight = w.value !== '' ? displayToKgUnit(w.value, exUnit) : '';
+      // 重量沒有真的改過就保留原始 kg：不然每切一次單位都會四捨五入一次（62.5 → 137.8 磅 → 62.51）
+      if (w && (w.value === '' || parseFloat(w.value) !== kgToDisplayUnit(s.weight, exUnit)))
+        s.weight = w.value !== '' ? displayToKgUnit(w.value, exUnit) : '';
       if (r) s.reps = r.value;
     });
   });

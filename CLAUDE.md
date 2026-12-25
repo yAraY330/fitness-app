@@ -21,7 +21,7 @@
 - 視覺驗證：`python -m http.server 8123` + headless Chrome 截圖 `dev-seed.html`（注入測試資料後轉首頁）
 - 部署前檢查 sw.js 快取版本號已升級
 - 同步合併規則：`node tools/sync-test.js`（含自訂動作／最愛刪除的 listTs 規則）
-- 訓練模式：`dev-modes.html?s=rec|day|open|stats|pick|back|resave|session|seg|segday|segopen`（headless 截圖；day／resave／session 會實際存檔，結果寫在 document.title，用 `--dump-dom` 讀，需 `--allow-file-access-from-files`）
+- 訓練模式：`dev-modes.html?s=rec|day|open|stats|pick|back|resave|session|seg|segday|segopen|last`（headless 截圖；day／resave／session 會實際存檔，結果寫在 document.title，用 `--dump-dom` 讀，需 `--allow-file-access-from-files`）
 
 ## 部署
 

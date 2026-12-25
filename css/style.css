@@ -970,6 +970,10 @@ body *, body *::before, body *::after {
 /* ══ 訓練模式（熱身／超級組／巨人組／休息暫停／遞減組）══════════════════════
    黑白標籤：特殊組＝白底黑字標題牌壓在視窗上框線；不另加顏色（顏色已代表部位與能力值） */
 .ex-tools { display: flex; gap: 6px; align-items: flex-start; padding-top: 2px; }
+/* 上次成績：記錄時對照用 */
+.ex-last { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 13px; line-height: 1.5; padding: 6px 0; }
+.ex-last-d { color: var(--muted); }
+.mode-mbr .ex-last { grid-column: 1 / -1; padding: 0; }
 /* 熱身組：組號可點，熱身用淡色虛線 */
 .set-num-btn { background: none; border: 1px solid transparent; height: 36px; font-family: inherit; cursor: pointer; }
 .set-row.is-warm .set-num-btn { border: 1px dashed var(--steel); color: var(--muted); }

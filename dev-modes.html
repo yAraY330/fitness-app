@@ -43,6 +43,36 @@ f.addEventListener('load', () => {
   if (!/index\.html/.test(w.location.href)) return;  // dev-seed 會先轉址到 index.html
   setTimeout(() => {
     if (s === 'rec') { w.eval(scenario); return; }
+    // 上次成績＋切換單位不改重量
+    if (s === 'last') {
+      w.eval(`
+        var D = getTodayStr(), S = a => a.map(([weight, reps]) => ({ weight, reps }));
+        const add = (date, exercises) => DB.addWorkout({ id: genId(), date, type: 'weight', bodyPart: 'legs', startTime: '11:25', endTime: '12:37', duration: 72, exercises });
+        add('2026-01-05', [{ name: '測試腿伸展', unit: 'kg', sets: S([[40, 5]]) }]);
+        add('2026-01-21', [{ name: '測試腿伸展', unit: 'kg', sets: S([[62.5, 12], [65, 12], [70, 12]]) },
+          { name: '測試肩推', unit: 'kg', mode: 'rp', sets: S([[27.5, 6], [27.5, 1], [27.5, 8], [27.5, 4], [27.5, 4], [20, 4]]) },
+          { name: '測試腿推', unit: 'lbs', sets: S([[27.22, 10], [27.22, 10], [36.29, 10], [31.75, 10], [31.75, 10], [45.36, 10]]) }]);
+        add('2099-01-01', [{ name: '測試腿伸展', unit: 'kg', sets: S([[999, 1]]) }]);
+        window._editId = null; window._prefilled = false;
+        window.currentExercises = [{ name: '測試腿伸展', unit: 'kg', sets: S([[62.5, ''], [70, '']]) },
+          { name: '測試肩推', unit: 'kg', mode: 'rp', rest: 15, sets: S([[27.5, '']]) },
+          { name: '測試腿推', unit: 'lbs', mode: 'super', gid: 'z', sets: S([[45.36, '']]) },
+          { name: '沒做過的動作', unit: 'kg', mode: 'super', gid: 'z', sets: S([[10, '']]) }];
+        _render('addExercises', { date: D, part: 'legs' });
+        const W = () => window.currentExercises[0].sets.map(x => x.weight).join();
+        const T = (id, v) => { document.getElementById(id).value = v; };
+        for (let i = 0; i < 5; i++) { _setExUnit(0, 'lbs', D, 'legs'); _setExUnit(0, 'kg', D, 'legs'); }
+        const a = W();                                                              // 來回切 5 次不變
+        T('w-0-0', '80'); _syncInputs(); T('w-0-0', '62.5'); _syncInputs(); const b = W();  // 改掉再改回來
+        _setExUnit(0, 'lbs', D, 'legs'); T('w-0-1', '100'); _setExUnit(0, 'kg', D, 'legs'); const c = W();  // 在磅底下真的改重量
+        T('w-0-1', ''); _syncInputs(); const d = W();                               // 清空
+        T('w-0-1', '70'); _syncInputs(); _render('addExercises', { date: D, part: 'legs' });
+        const L = [...document.querySelectorAll('.ex-last')].map(e => e.textContent);
+        const ok = a === '62.5,70' && b === '62.5,70' && c === '62.5,45.36' && d === '62.5,' && L.length === 3
+          && L[0] === '上次 1/2162.5×12・65×12・70×12 kg' && L[2].startsWith('上次 1/21（一般）60×10');
+        window._r = (ok ? 'LAST-OK ' : 'LAST-FAIL ') + JSON.stringify([a, b, c, d, L]);`);
+      document.title = w._r; return;
+    }
     // 休息暫停／遞減組多組、長紀錄排版：seg＝記錄畫面、segday／segopen＝某天紀錄；操作與存檔結果寫進 title
     if (s.startsWith('seg')) {
       w.eval(`
